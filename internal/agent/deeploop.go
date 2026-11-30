@@ -83,7 +83,7 @@ var loopPapersTool = llm.Tool{Type: "function", Function: llm.ToolFunction{
 // tools are the tools offered to the model: search and read, and search_papers
 // with the trial on.
 func (l *deepLoop) tools() []llm.Tool {
-	if l.e.papers == nil {
+	if l.papers == nil {
 		return loopTools
 	}
 	return append(slices.Clone(loopTools), loopPapersTool)
@@ -219,8 +219,9 @@ type deepLoop struct {
 	defaultMaxResults int // results per search when the switch does not say (SEARXNG_MAX_RESULTS)
 	maxCalls          int
 	effort            llm.Effort
-	pushOn            bool // "Continua a cercare", as it was when the search started (map R3)
-	grantOn           bool // the special permission, as it was when the search started (loopgrant.go)
+	pushOn            bool            // "Continua a cercare", as it was when the search started (map R3)
+	grantOn           bool            // the special permission, as it was when the search started (loopgrant.go)
+	papers            search.Provider // the search_papers service as it was when the search started; nil = no such tool
 	started           time.Time
 	total             time.Duration // the most the whole answer may take
 	reviewLinesOn     bool          // rewrite only the lines sent back, as it was when the search started (map R3)
@@ -371,7 +372,7 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 		sourceSeen: make(map[string]bool), pages: make(map[string]*loopPage), done: make(map[string]bool), unreadable: make(map[string]string), seenSet: make(map[string]bool),
 		checked: make(map[string]bool), verified: make(map[string]string), holding: e.deepLoopReview,
 		started: time.Now(), grantOn: e.deepLoopGrant.Load(),
-		pushOn: e.deepLoopPush.Load(), reviewLinesOn: e.deepLoopReviewLines.Load(),
+		pushOn: e.deepLoopPush.Load(), reviewLinesOn: e.deepLoopReviewLines.Load(), papers: e.PapersSearch(),
 		citedTexts: make(map[string]string), citedVerdicts: make(map[string]string), readCalls: make(map[string]string),
 	}
 	if e.deepLoopLinkCheck && e.deepLoopReview {
@@ -393,10 +394,10 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 	l.limit = loopContextLimit(info, config.IsLocalAddress(client.BaseURL()))
 	l.stats.ContextTokens, l.stats.ContextSource, l.stats.ContextLimitChars = info.Tokens, info.Source, l.limit
 	log.Printf("[deeploop] session=%s start max_calls=%d effort=%s timeout=%v sampling=%s keep_reasoning=%t review=%t review_previews=%t compass=%t cite_read=%t link_check=%t review_lines=%t rerank=%t max_results=%d search_lang_auto=%t quote_fallback=%t read_date=%t name_words=%t push=%t grant=%t session_pages=%t quotes=%t papers=%t context=%d (%s) limit_chars=%d",
-		params.SessionID, l.maxCalls, l.effort, total, l.samplingText(), e.loopSampling.keepReasoning, e.deepLoopReview, e.deepLoopPreviews, e.deepLoopCompass, e.deepLoopCiteRead, l.linkCheck, l.reviewLinesOn, !e.deepLoopNoRerank, l.maxResults(), e.deepLoopSearchAuto, e.deepLoopQuoteRetry, e.cacheReadDate, nameWords.Load(), l.pushOn, l.grantOn, e.deepLoopSessionPages, e.deepLoopQuotes, e.papers != nil,
+		params.SessionID, l.maxCalls, l.effort, total, l.samplingText(), e.loopSampling.keepReasoning, e.deepLoopReview, e.deepLoopPreviews, e.deepLoopCompass, e.deepLoopCiteRead, l.linkCheck, l.reviewLinesOn, !e.deepLoopNoRerank, l.maxResults(), e.deepLoopSearchAuto, e.deepLoopQuoteRetry, e.cacheReadDate, nameWords.Load(), l.pushOn, l.grantOn, e.deepLoopSessionPages, e.deepLoopQuotes, l.papers != nil,
 		info.Tokens, info.Source, l.limit)
 
-	messages := []llm.Message{{Role: "system", Content: loopSystemPrompt(params.AnswerLanguage, time.Now(), e.deepLoopCompass, e.deepLoopCiteRead, e.papers != nil)}}
+	messages := []llm.Message{{Role: "system", Content: loopSystemPrompt(params.AnswerLanguage, time.Now(), e.deepLoopCompass, e.deepLoopCiteRead, l.papers != nil)}}
 	start := 0
 	if len(history) > 4 {
 		start = len(history) - 4
@@ -1128,7 +1129,7 @@ func (l *deepLoop) runTool(ctx context.Context, call llm.ToolCall, closed bool) 
 		}
 		return l.search(ctx, &c)
 	case "search_papers":
-		if l.e.papers == nil {
+		if l.papers == nil {
 			c.Result = "error"
 			return fmt.Sprintf("Error: there is no tool %q. The tools are search and read.", call.Function.Name)
 		}
@@ -1152,7 +1153,7 @@ func (l *deepLoop) runTool(ctx context.Context, call llm.ToolCall, closed bool) 
 		return out
 	default:
 		c.Result = "error"
-		if l.e.papers != nil {
+		if l.papers != nil {
 			return fmt.Sprintf("Error: there is no tool %q. The tools are search, search_papers and read.", call.Function.Name)
 		}
 		return fmt.Sprintf("Error: there is no tool %q. The tools are search and read.", call.Function.Name)
@@ -1172,7 +1173,7 @@ func (l *deepLoop) searchPapers(ctx context.Context, c *loopCall) string {
 	l.stats.Searches++
 	l.step("searching", StepMessage(l.params.UILanguage, "loop_search", c.Query))
 	log.Printf("[deeploop] session=%s search_papers query=%q", l.params.SessionID, c.Query)
-	res, err := l.e.papers.Search(ctx, c.Query, search.Options{SessionID: l.params.SessionID, MaxResults: 8})
+	res, err := l.papers.Search(ctx, c.Query, search.Options{SessionID: l.params.SessionID, MaxResults: 8})
 	l.rep.AddSearch(err != nil || len(res) == 0)
 	if err != nil || len(res) == 0 {
 		c.Result = "empty"

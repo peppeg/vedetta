@@ -627,6 +627,7 @@ type ConfigResponse struct {
 	DeepLoopReviewLines bool `json:"deep_loop_review_lines"`
 	DeepLoopPush        bool `json:"deep_loop_push"`
 	DeepLoopGrant       bool `json:"deep_loop_grant"`
+	DeepLoopPapers      bool `json:"deep_loop_papers"`
 	QuietLog            bool `json:"quiet_log"` // map R7
 	DeepThought         bool `json:"deep_thought"`
 	PaidFallback        bool `json:"paid_fallback"`
@@ -662,6 +663,7 @@ type ConfigUpdateRequest struct {
 	DeepLoopReviewLines *bool `json:"deep_loop_review_lines,omitempty"`
 	DeepLoopPush        *bool `json:"deep_loop_push,omitempty"`
 	DeepLoopGrant       *bool `json:"deep_loop_grant,omitempty"`
+	DeepLoopPapers      *bool `json:"deep_loop_papers,omitempty"` // services card: the search_papers tool
 	// Map R7: "Registro con meno dettagli", chosen in Settings.
 	QuietLog    *bool `json:"quiet_log,omitempty"`
 	DeepThought *bool `json:"deep_thought,omitempty"`
@@ -781,6 +783,9 @@ func applyConfigUpdate(cfg *config.Config, req *ConfigUpdateRequest) error {
 	}
 	if req.DeepLoopGrant != nil {
 		cfg.DeepLoopGrant, cfg.DeepLoopGrantChosen = *req.DeepLoopGrant, true
+	}
+	if req.DeepLoopPapers != nil {
+		cfg.DeepLoopPapers, cfg.DeepLoopPapersChosen = *req.DeepLoopPapers, true
 	}
 	if req.DeepThought != nil {
 		cfg.DeepThought = *req.DeepThought
@@ -1058,6 +1063,7 @@ func (h *Handlers) writeConfigResponse(w http.ResponseWriter) {
 		DeepLoopReviewLines:   h.engine.DeepLoopReviewLines(),
 		DeepLoopPush:          h.engine.DeepLoopPush(),
 		DeepLoopGrant:         h.engine.DeepLoopGrant(),
+		DeepLoopPapers:        h.engine.PapersSearch() != nil,
 		QuietLog:              logquiet.On(),
 		DeepThought:           h.engine.DeepThought(),
 		SetupDone:             cfg.SetupDone,
@@ -1221,6 +1227,7 @@ func (h *Handlers) Config(w http.ResponseWriter, r *http.Request) {
 		h.engine.SetDeepLoopReviewLines(candidate.DeepLoopReviewLines)
 		h.engine.SetDeepLoopPush(candidate.DeepLoopPush)
 		h.engine.SetDeepLoopGrant(candidate.DeepLoopGrant)
+		h.engine.SetPapersSearch(PapersSearch(&candidate))
 		h.engine.SetDeepThought(candidate.DeepThought)
 		logquiet.Set(candidate.QuietLog)
 

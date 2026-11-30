@@ -710,6 +710,14 @@ a.chip:hover{border-color:var(--line-2);color:var(--text)}
           <h2 data-t="services"></h2>
           <p data-t="services_desc"></p>
           <div id="svcSearch"></div>
+          <div class="row">
+            <div class="k"><span data-t="empty_fb"></span><small data-t="empty_fb_desc"></small></div>
+            <button class="toggle" id="emptyFb" role="switch"><span></span></button>
+          </div>
+          <div class="row">
+            <div class="k"><span data-t="papers"></span><small data-t="papers_desc"></small></div>
+            <button class="toggle" id="papersSw" role="switch"><span></span></button>
+          </div>
           <div id="svcReader"></div>
           <div class="row paidfb">
             <div class="k"><span data-t="paid_fb"></span><small data-t="paid_fb_desc"></small></div>
@@ -910,6 +918,8 @@ const T = {
     reading: 'Lettura', services: 'Servizi', default: 'predefinito',
     services_desc: 'Qui accendi i servizi e metti le chiavi; nella barra in alto scegli quale usa la prossima ricerca. I servizi a pagamento ($) partono spenti.',
     paid_fb: 'Usa anche i servizi a pagamento come riserva', paid_fb_desc: 'Se il servizio scelto non risponde, Vedetta prova anche quelli a pagamento accesi. Consuma credito senza chiedertelo ogni volta.',
+    empty_fb: 'Se il servizio scelto non trova niente, prova gli altri', empty_fb_desc: 'Quando una ricerca torna vuota, Vedetta la ripete con gli altri servizi di ricerca accesi (quelli a pagamento solo con l\'interruttore qui sotto).',
+    papers: 'Articoli scientifici (OpenAlex)', papers_desc: 'Dà al modello uno strumento in più, per cercare articoli scientifici di ogni materia; decide lui quando usarlo. Gratuito, senza chiave: circa 100 ricerche al giorno, poi risponde Europe PMC (solo medicina e biologia).',
     models: 'Modelli', models_desc: 'Qualsiasi servizio compatibile OpenAI: indirizzo, modello e chiave. La chiave si può scrivere come ${NOME}: resta nel file .env e qui non viene mai mostrata.',
     add_model: 'Aggiungi', preset_pick: 'Aggiungi un modello…', preset_custom: 'Nuovo modello', undo: 'Annulla', save: 'Salva', unsaved: 'Modifiche non salvate', saving: 'Salvo…', saved: 'Salvato', save_err: 'Non salvato', lock_title: 'Impostazioni protette', lock_desc: 'Su questo Vedetta le impostazioni dei servizi e dei modelli sono protette da un codice (VEDETTA_CONFIG_TOKEN). Scrivilo per vederle e cambiarle; resta ricordato finché non chiudi la scheda.', token_ph: 'Codice di protezione', unlock: 'Sblocca', token_bad: 'Il codice non è giusto.',
     need_model: n => `Manca l’indirizzo o il modello di «${n}».`,
@@ -1019,6 +1029,8 @@ const T = {
     reading: 'Reading', services: 'Services', default: 'default',
     services_desc: 'Here you switch services on and set their keys; in the top bar you choose which one the next search uses. Paid services ($) start switched off.',
     paid_fb: 'Also use paid services as fallback', paid_fb_desc: 'If the chosen service does not respond, Vedetta also tries the paid services that are on. It spends credit without asking each time.',
+    empty_fb: 'If the chosen service finds nothing, try the others', empty_fb_desc: 'When a search comes back empty, Vedetta tries it again with the other search services that are on (paid ones only with the switch below).',
+    papers: 'Scientific papers (OpenAlex)', papers_desc: 'Gives the model one more tool, to search scientific papers of every field; the model decides when to use it. Free, no key: about 100 searches a day, then Europe PMC answers (medicine and biology only).',
     models: 'Models', models_desc: 'Any OpenAI-compatible service: address, model and key. The key can be written as ${NAME}: it stays in the .env file and is never shown here.',
     add_model: 'Add', preset_pick: 'Add a model…', preset_custom: 'New model', undo: 'Undo', save: 'Save', unsaved: 'Unsaved changes', saving: 'Saving…', saved: 'Saved', save_err: 'Not saved', lock_title: 'Protected settings', lock_desc: 'On this Vedetta the service and model settings are protected by a code (VEDETTA_CONFIG_TOKEN). Type it to see and change them; it is remembered until you close the tab.', token_ph: 'Settings code', unlock: 'Unlock', token_bad: 'The code is not right.',
     need_model: n => `“${n}” has no address or model.`,
@@ -1319,7 +1331,7 @@ const KEY_FIELD = { brave: 'brave_api_key', tavily: 'tavily_api_key', serper: 's
 function makeDraft() {
   if (!svc || !config) return null;
   const d = {
-    services: {}, paidFallback: !!svc.paid_fallback,
+    services: {}, paidFallback: !!svc.paid_fallback, emptyFallback: !!config.search_fallback_on_empty, papers: !!config.deep_loop_papers,
     defSearch: defaultOf('search')?.id || 'searxng',
     readerOrder: [...new Set([...(config.reader_providers || []).map(normReader), ...svcList('reader').map(x => x.id)])],
     urls: { searxng: config.searxng_url || '', degoog: config.degoog_url || '', jina: config.jina_url || '', browser: '' },
@@ -1468,6 +1480,7 @@ function renderSettings() {
   $('#svcReader').innerHTML = `<div class="svc-h">${esc(t('reading'))}</div>` + readers.map((x, i) => svcRow('reader', x, i, firstOn)).join('');
   $('#svcLLM').innerHTML = draft.llm.map(llmRow).join('');
   const fb = $('#paidFb'); fb.classList.toggle('on', draft.paidFallback); fb.setAttribute('aria-checked', draft.paidFallback);
+  [['#emptyFb', draft.emptyFallback], ['#papersSw', draft.papers]].forEach(([id, on]) => { const b = $(id); b.classList.toggle('on', on); b.setAttribute('aria-checked', on) });
   $('#presetSel').innerHTML = `<option value="">${esc(t('preset_pick'))}</option>` + (svc?.llm_presets || []).map(p => `<option value="${esc(p.id)}">${esc(p.name)}${p.paid ? ' $' : ''}</option>`).join('');
   $('#saveBar').classList.toggle('hidden', !dirty);
 }
@@ -1487,6 +1500,8 @@ $('#svcCard').addEventListener('click', e => {
   setDirty(); renderSettings();
 });
 $('#paidFb').onclick = () => { if (!draft) return; draft.paidFallback = !draft.paidFallback; setDirty(); renderSettings() };
+$('#emptyFb').onclick = () => { if (!draft) return; draft.emptyFallback = !draft.emptyFallback; setDirty(); renderSettings() };
+$('#papersSw').onclick = () => { if (!draft) return; draft.papers = !draft.papers; setDirty(); renderSettings() };
 $('#svcCard').addEventListener('input', e => {
   const f = e.target.dataset.field, row = e.target.closest('.svc'); if (!f || !row || !draft) return;
   if (f === 'key') draft.keys[row.dataset.id] = e.target.value.trim();
@@ -1565,6 +1580,7 @@ $('#saveBtn').onclick = async () => {
   if (bad) { msg.className = 'bad'; msg.textContent = t('need_model')(bad.name || bad.id); return }
   const body = {
     services: draft.services, paid_fallback: draft.paidFallback, default_search_provider: draft.defSearch,
+    search_fallback_on_empty: draft.emptyFallback, deep_loop_papers: draft.papers,
     reader_providers: draft.readerOrder.filter(id => draft.services['reader:' + id]),
     llm_endpoints: draft.llm.map(x => ({ id: x.id, name: x.name.trim(), base_url: x.base_url.trim(), model: x.model.trim(), paid: x.paid, api_key: x.key || undefined, clear_key: x.clear || undefined })),
     default_llm_endpoint: draft.defLLM,

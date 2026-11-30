@@ -94,23 +94,26 @@ type Engine struct {
 	cache                *cache.Cache // V25-R1: nil when VEDETTA_CACHE_MODE=off
 	deepLoopMaxCalls     int
 	loopSampling         loopSampling
-	deepLoopReview       bool            // the sentinel's turn (loopreview.go), VEDETTA_DEEP_LOOP_REVIEW
-	deepLoopCompass      bool            // the sentinel before: memory may be out of date, VEDETTA_DEEP_LOOP_COMPASS
-	deepLoopPreviews     bool            // the sentinel opens the pages of details seen only in previews, VEDETTA_DEEP_LOOP_REVIEW_PREVIEWS
-	deepLoopCiteRead     bool            // the instruction stops calling unopened results sources, VEDETTA_DEEP_LOOP_CITE_READ
-	deepLoopLinkCheck    bool            // the sentinel checks the cited pages the model did not read, VEDETTA_DEEP_LOOP_LINK_CHECK
-	deepLoopNoRerank     bool            // the Deep loop shows the results in the search service's order, VEDETTA_DEEP_LOOP_RERANK=false
-	deepLoopMaxResults   int             // results per Deep loop search, 0 = the budget's, VEDETTA_DEEP_LOOP_MAX_RESULTS
-	deepLoopSearchAuto   bool            // a Deep loop search without a language goes out without one, VEDETTA_DEEP_LOOP_SEARCH_LANG=auto
-	deepLoopQuoteRetry   bool            // an empty Deep loop search with quotes or site: is retried without, VEDETTA_DEEP_LOOP_QUOTE_FALLBACK
-	deepLoopQuotes       bool            // after the answer, ask the model where each sentence comes from and look for it on the pages, VEDETTA_DEEP_LOOP_QUOTES
-	deepLoopSessionPages bool            // a follow-up counts the pages of the earlier turns as seen and lists them to the model, VEDETTA_DEEP_LOOP_SESSION_PAGES
-	papers               search.Provider // the search of the search_papers tool; nil = the tool is not offered, VEDETTA_DEEP_LOOP_PAPERS
-	deepLoopPush         atomic.Bool     // at the first draft the model is asked once to go on with the research, VEDETTA_DEEP_LOOP_PUSH or Settings (map R3)
-	deepLoopGrant        atomic.Bool     // more calls at the cap, when the research is still opening new pages, VEDETTA_DEEP_LOOP_GRANT or Settings
-	deepThought          atomic.Bool     // every question gets the answer (deepthought.go), Settings only
-	cacheReadDate        bool            // a page read on another day says when, VEDETTA_CACHE_READ_DATE
-	deepLoopReviewLines  atomic.Bool     // after the review the model rewrites only the lines sent back, VEDETTA_DEEP_LOOP_REVIEW_LINES or Settings (map R3)
+	deepLoopReview       bool        // the sentinel's turn (loopreview.go), VEDETTA_DEEP_LOOP_REVIEW
+	deepLoopCompass      bool        // the sentinel before: memory may be out of date, VEDETTA_DEEP_LOOP_COMPASS
+	deepLoopPreviews     bool        // the sentinel opens the pages of details seen only in previews, VEDETTA_DEEP_LOOP_REVIEW_PREVIEWS
+	deepLoopCiteRead     bool        // the instruction stops calling unopened results sources, VEDETTA_DEEP_LOOP_CITE_READ
+	deepLoopLinkCheck    bool        // the sentinel checks the cited pages the model did not read, VEDETTA_DEEP_LOOP_LINK_CHECK
+	deepLoopNoRerank     bool        // the Deep loop shows the results in the search service's order, VEDETTA_DEEP_LOOP_RERANK=false
+	deepLoopMaxResults   int         // results per Deep loop search, 0 = the budget's, VEDETTA_DEEP_LOOP_MAX_RESULTS
+	deepLoopSearchAuto   bool        // a Deep loop search without a language goes out without one, VEDETTA_DEEP_LOOP_SEARCH_LANG=auto
+	deepLoopQuoteRetry   bool        // an empty Deep loop search with quotes or site: is retried without, VEDETTA_DEEP_LOOP_QUOTE_FALLBACK
+	deepLoopQuotes       bool        // after the answer, ask the model where each sentence comes from and look for it on the pages, VEDETTA_DEEP_LOOP_QUOTES
+	deepLoopSessionPages bool        // a follow-up counts the pages of the earlier turns as seen and lists them to the model, VEDETTA_DEEP_LOOP_SESSION_PAGES
+	deepLoopPush         atomic.Bool // at the first draft the model is asked once to go on with the research, VEDETTA_DEEP_LOOP_PUSH or Settings (map R3)
+	deepLoopGrant        atomic.Bool // more calls at the cap, when the research is still opening new pages, VEDETTA_DEEP_LOOP_GRANT or Settings
+	deepThought          atomic.Bool // every question gets the answer (deepthought.go), Settings only
+	cacheReadDate        bool        // a page read on another day says when, VEDETTA_CACHE_READ_DATE
+	deepLoopReviewLines  atomic.Bool // after the review the model rewrites only the lines sent back, VEDETTA_DEEP_LOOP_REVIEW_LINES or Settings (map R3)
+
+	// papers is the search of the search_papers tool; empty = the tool is not offered
+	// (VEDETTA_DEEP_LOOP_PAPERS or Settings).
+	papers atomic.Pointer[papersBox]
 }
 
 func NewEngine(sp search.Provider, cr reader.Reader, client *llm.Client, store *storage.Storage) *Engine {
@@ -182,7 +185,19 @@ func (e *Engine) SetDeepLoopSessionPages(enabled bool) { e.deepLoopSessionPages 
 
 // SetPapersSearch offers the Deep a ciclo a third tool, search_papers, that
 // searches scientific papers with p; nil takes it away (trial of 30/11/2026).
-func (e *Engine) SetPapersSearch(p search.Provider) { e.papers = p }
+func (e *Engine) SetPapersSearch(p search.Provider) { e.papers.Store(&papersBox{p}) }
+
+// PapersSearch is the search of the search_papers tool, nil when the tool is off.
+// Settings can change it at any time: a search takes the value it finds at its start.
+func (e *Engine) PapersSearch() search.Provider {
+	if b := e.papers.Load(); b != nil {
+		return b.p
+	}
+	return nil
+}
+
+// papersBox lets an atomic pointer hold the papers search, nil included.
+type papersBox struct{ p search.Provider }
 
 // SetDeepLoopQuoteFallback makes an empty Deep loop search with quotes or site: try
 // once more without the quotes, then without site:, telling the model (Piano dopo

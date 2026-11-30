@@ -214,6 +214,63 @@ func TestConfigHandler_AuthToken(t *testing.T) {
 	}
 }
 
+// The services card switches the search_papers tool and the empty-search
+// fallback: the engine takes the tool at once, config.local keeps both, and a
+// save without them changes neither.
+func TestConfigHandler_PapersAndEmptyFallback(t *testing.T) {
+	path := t.TempDir() + "/config.local"
+	cfg := &config.Config{
+		SearchProviders: []string{"searxng"},
+		ReaderProviders: []string{"jina"},
+		LLMProviders:    []string{"deepseek"},
+		SearxngURL:      "http://localhost:8888",
+		JinaURL:         "http://localhost:3001",
+		LLMBaseURL:      "http://localhost:8000/v1",
+		LLMModel:        "deepseek-chat",
+		ConfigPath:      path,
+	}
+	engine := agent.NewEngine(&dummySearchProvider{}, nil, nil, nil)
+	handlers := NewHandlers(cfg, engine)
+	post := func(req ConfigUpdateRequest) ConfigResponse {
+		t.Helper()
+		body, _ := json.Marshal(req)
+		rec := httptest.NewRecorder()
+		handlers.Config(rec, httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST: %d %s", rec.Code, rec.Body.String())
+		}
+		var resp ConfigResponse
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	if engine.PapersSearch() != nil {
+		t.Fatal("the papers tool starts off")
+	}
+	on, off := true, false
+	resp := post(ConfigUpdateRequest{DeepLoopPapers: &on, SearchFallbackOnEmpty: &on})
+	if !resp.DeepLoopPapers || !resp.SearchFallbackOnEmpty || engine.PapersSearch() == nil {
+		t.Errorf("on: response papers=%t empty=%t, engine has papers %t", resp.DeepLoopPapers, resp.SearchFallbackOnEmpty, engine.PapersSearch() != nil)
+	}
+	raw, _ := os.ReadFile(path)
+	if !strings.Contains(string(raw), `"deep_loop_papers": true`) || !strings.Contains(string(raw), `"search_fallback_on_empty": true`) {
+		t.Errorf("config.local: %s", raw)
+	}
+
+	resp = post(ConfigUpdateRequest{DeepThought: &on})
+	if !resp.DeepLoopPapers || !resp.SearchFallbackOnEmpty || engine.PapersSearch() == nil {
+		t.Errorf("another save changed them: papers=%t empty=%t", resp.DeepLoopPapers, resp.SearchFallbackOnEmpty)
+	}
+
+	resp = post(ConfigUpdateRequest{DeepLoopPapers: &off, SearchFallbackOnEmpty: &off})
+	raw, _ = os.ReadFile(path)
+	if resp.DeepLoopPapers || resp.SearchFallbackOnEmpty || engine.PapersSearch() != nil || !strings.Contains(string(raw), `"deep_loop_papers": false`) {
+		t.Errorf("off: response papers=%t empty=%t, engine has papers %t, saved %s", resp.DeepLoopPapers, resp.SearchFallbackOnEmpty, engine.PapersSearch() != nil, raw)
+	}
+}
+
 // Map R3: Settings switches the experimental levers; the engine takes them at
 // once (for the next search) and config.local keeps the choice.
 func TestConfigHandler_ExperimentalLevers(t *testing.T) {

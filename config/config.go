@@ -180,7 +180,7 @@ type Config struct {
 	DeepLoopQuotes         bool          // Deep a ciclo: after the answer, the model is asked for the passage of a page that says each sentence, and Go looks for it on the page (Piano dopo audit, fase 6)
 	DeepLoopQuoteFallback  bool          // Deep a ciclo: an empty search with quotes or site: is tried again without them, and the model is told (Piano dopo audit 3.4)
 	DeepLoopPush           bool          // Deep a ciclo: at the first draft the model is asked once whether there is more to look for, before the sentinel's checks (Piano dopo audit 7.13)
-	DeepLoopPapers         bool          // Deep a ciclo: a third tool, search_papers, searches scientific papers (OpenAlex, then Europe PMC); off by default, a trial (30/11/2026)
+	DeepLoopPapers         bool          // Deep a ciclo: a third tool, search_papers, searches scientific papers (OpenAlex, then Europe PMC); off by default (30/11/2026), VEDETTA_DEEP_LOOP_PAPERS or Settings
 	OpenAlexAPIKey         string        // optional free OpenAlex key: without it the free budget is shared by the whole network address (about 100 searches a day)
 	DeepLoopGrant          bool          // Deep a ciclo: at the cap, a research still opening new pages gets more calls, twice at most (docs/SPEC_PERMESSO_SPECIALE.md)
 	HTTPReaderVersion      int           // how the http and browser readers turn HTML into text: 1 (today) or 2 (links, article header, table cells) (Piano dopo audit 3.5)
@@ -199,6 +199,7 @@ type Config struct {
 	DeepLoopReviewLinesChosen bool
 	DeepLoopPushChosen        bool
 	DeepLoopGrantChosen       bool
+	DeepLoopPapersChosen      bool // the same for the scientific papers switch (Settings, services card)
 
 	// Map R7: "Registro con meno dettagli": the log drops searches and addresses.
 	// From VEDETTA_QUIET_LOG, or chosen in Settings (saved, stronger than .env).
@@ -593,6 +594,7 @@ type LocalConfigFile struct {
 	DeepLoopReviewLines *bool `json:"deep_loop_review_lines,omitempty"`
 	DeepLoopPush        *bool `json:"deep_loop_push,omitempty"`
 	DeepLoopGrant       *bool `json:"deep_loop_grant,omitempty"`
+	DeepLoopPapers      *bool `json:"deep_loop_papers,omitempty"`
 	// Map R7: present only when chosen in Settings.
 	QuietLog    *bool `json:"quiet_log,omitempty"`
 	DeepThought bool  `json:"deep_thought,omitempty"`
@@ -659,6 +661,10 @@ func SaveLocalConfig(path string, cfg *Config) error {
 	if cfg.DeepLoopGrantChosen {
 		v := cfg.DeepLoopGrant
 		f.DeepLoopGrant = &v
+	}
+	if cfg.DeepLoopPapersChosen {
+		v := cfg.DeepLoopPapers
+		f.DeepLoopPapers = &v
 	}
 	if cfg.QuietLogChosen {
 		v := cfg.QuietLog
@@ -803,6 +809,9 @@ func loadLocalConfig(path string, cfg *Config) error {
 	}
 	if f.DeepLoopGrant != nil {
 		cfg.DeepLoopGrant, cfg.DeepLoopGrantChosen = *f.DeepLoopGrant, true
+	}
+	if f.DeepLoopPapers != nil {
+		cfg.DeepLoopPapers, cfg.DeepLoopPapersChosen = *f.DeepLoopPapers, true
 	}
 	cfg.DeepThought = f.DeepThought
 	if f.QuietLog != nil {

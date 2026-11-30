@@ -173,6 +173,29 @@ func TestSaveLoadLocalConfig_DegoogURL(t *testing.T) {
 	}
 }
 
+// The scientific papers switch works like the experimental levers: saved only
+// once chosen in Settings, and then stronger than .env.
+func TestLocalConfig_PapersSwitch(t *testing.T) {
+	path := t.TempDir() + "/config.local"
+	if err := SaveLocalConfig(path, &Config{DeepLoopPapers: true}); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := os.ReadFile(path); strings.Contains(string(raw), "deep_loop_papers") {
+		t.Fatalf("not chosen, yet saved: %s", raw)
+	}
+	t.Setenv("VEDETTA_CONFIG_PATH", path)
+	t.Setenv("VEDETTA_DEEP_LOOP_PAPERS", "true")
+	if cfg := Load(); !cfg.DeepLoopPapers || cfg.DeepLoopPapersChosen {
+		t.Fatalf("not chosen: papers=%t chosen=%t, want the .env value", cfg.DeepLoopPapers, cfg.DeepLoopPapersChosen)
+	}
+	if err := SaveLocalConfig(path, &Config{DeepLoopPapersChosen: true}); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := Load(); cfg.DeepLoopPapers || !cfg.DeepLoopPapersChosen {
+		t.Errorf("chosen off in Settings, on in .env: papers=%t, want off", cfg.DeepLoopPapers)
+	}
+}
+
 // Map R3: the two experimental levers are saved only once chosen in Settings, and
 // then they win over .env; not chosen, the .env value holds.
 func TestLocalConfig_ExperimentalLevers(t *testing.T) {

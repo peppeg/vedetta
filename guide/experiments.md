@@ -31,6 +31,7 @@ Change one thing at a time, and ask the same question a few times before and aft
 | **Second version of the built-in reader.** Keeps links, dates and empty cells of tables | Longer pages, no better answers | `VEDETTA_HTTP_READER=2` |
 | **Italian preset.** Favours some Italian official sources, mostly on energy | Useful only for those questions | `VEDETTA_PRESET_IT=true` |
 | **Embeddings** to order the search results, from a service of yours | Not measured in the present version | `EMBEDDINGS_URL=`… |
+| **Scientific papers.** A third tool for the model, a search of scientific papers ([settings](settings.md#scientific-papers)) | In a first test of 8 questions the model used it on the scientific ones and not on the others, and read the papers themselves. Not yet measured on the answers | `VEDETTA_DEEP_LOOP_PAPERS=true`, or **Settings → Services** |
 | **Deep Thought.** Answers any question, in seven and a half seconds and without searching anything | Always the same answer, and it is right. We are still looking for the question | only in Settings |
 
 ## On

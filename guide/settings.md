@@ -31,7 +31,21 @@ key if needed and the name; *Browse* lists the models the service offers.
 | Brave, Tavily, Serper, Exa | a key; they are paid, so they start switched off |
 
 Chosen in the top bar, switched on in **Settings → Services**. If the chosen one does
-not respond, Vedetta tries the other free ones; the paid ones only if you allow it.
+not respond, Vedetta tries the other free ones; the paid ones only if you allow it. If it
+answers but finds nothing, Vedetta tries the others only with **If the chosen service finds
+nothing, try the others** on, in the same card (`SEARCH_FALLBACK_ON_EMPTY=true`).
+
+### Scientific papers
+
+**Settings → Services → Scientific papers** gives the model a third tool, next to search and
+read: a search of scientific papers of every field on [OpenAlex](https://openalex.org), with
+authors, date, journal and, when there is one, a free full text. The model decides when to
+use it. Off at first (`VEDETTA_DEEP_LOOP_PAPERS=true`).
+
+OpenAlex needs no key, but without one its free budget is about 100 searches a day, shared
+by everyone behind the same internet address. A free key gives you more:
+`OPENALEX_API_KEY` in `.env`. When OpenAlex does not answer, Europe PMC does (medicine and
+biology only).
 
 ## Reading pages
 
