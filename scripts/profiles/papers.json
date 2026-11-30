@@ -1,0 +1,4 @@
+{
+  "_comment": "Trial of 30/11/2026: the home config (SearXNG as the search service) with the third tool of the Deep, search_papers (OpenAlex, then Europe PMC). Does the model use it when a question needs papers, and leave it alone when not? Run with bench.py --live or bench_instance.sh prepare --profile papers --live NAME.",
+  "_env": {"VEDETTA_DEEP_LOOP_PAPERS": "true"}
+}

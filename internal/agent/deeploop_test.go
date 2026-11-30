@@ -1220,7 +1220,7 @@ func TestCitedPages_ReadAndUnread(t *testing.T) {
 
 func TestLoopSystemPrompt_CiteRead(t *testing.T) {
 	now := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
-	off, on := loopSystemPrompt("it", now, false, false), loopSystemPrompt("it", now, false, true)
+	off, on := loopSystemPrompt("it", now, false, false, false), loopSystemPrompt("it", now, false, true, false)
 	if !strings.Contains(off, "the pages you read or the search results you saw") {
 		t.Errorf("switch off changed the instruction: %q", off)
 	}

@@ -52,7 +52,7 @@ func NewQuoteProbe(question, answer string, pages []QuoteProbePage) *QuoteProbe 
 		results = append(results, llm.Message{Role: "tool", ToolCallID: id, Content: loopPageBlock("Page", pageTitle(pg.Title), pg.URL, pg.Text)})
 	}
 	p.Messages = []llm.Message{
-		{Role: "system", Content: loopSystemPrompt(lang, time.Now(), false, true)},
+		{Role: "system", Content: loopSystemPrompt(lang, time.Now(), false, true, false)},
 		{Role: "user", Content: question},
 		{Role: "assistant", ToolCalls: calls},
 	}

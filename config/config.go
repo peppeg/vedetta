@@ -180,6 +180,8 @@ type Config struct {
 	DeepLoopQuotes         bool          // Deep a ciclo: after the answer, the model is asked for the passage of a page that says each sentence, and Go looks for it on the page (Piano dopo audit, fase 6)
 	DeepLoopQuoteFallback  bool          // Deep a ciclo: an empty search with quotes or site: is tried again without them, and the model is told (Piano dopo audit 3.4)
 	DeepLoopPush           bool          // Deep a ciclo: at the first draft the model is asked once whether there is more to look for, before the sentinel's checks (Piano dopo audit 7.13)
+	DeepLoopPapers         bool          // Deep a ciclo: a third tool, search_papers, searches scientific papers (OpenAlex, then Europe PMC); off by default, a trial (30/11/2026)
+	OpenAlexAPIKey         string        // optional free OpenAlex key: without it the free budget is shared by the whole network address (about 100 searches a day)
 	DeepLoopGrant          bool          // Deep a ciclo: at the cap, a research still opening new pages gets more calls, twice at most (docs/SPEC_PERMESSO_SPECIALE.md)
 	HTTPReaderVersion      int           // how the http and browser readers turn HTML into text: 1 (today) or 2 (links, article header, table cells) (Piano dopo audit 3.5)
 	CacheReadDate          bool          // Deep a ciclo: a page read on another day (from the cache) says when, to the model and in "Pagine lette" (Piano dopo audit 3.6)
@@ -305,6 +307,8 @@ func Load() *Config {
 		DeepLoopSessionPages:   getBoolEnv("VEDETTA_DEEP_LOOP_SESSION_PAGES", true),
 		DeepLoopQuotes:         getBoolEnv("VEDETTA_DEEP_LOOP_QUOTES", true),
 		DeepLoopPush:           getBoolEnv("VEDETTA_DEEP_LOOP_PUSH", false),
+		DeepLoopPapers:         getBoolEnv("VEDETTA_DEEP_LOOP_PAPERS", false),
+		OpenAlexAPIKey:         getEnv("OPENALEX_API_KEY", ""),
 		DeepLoopGrant:          getBoolEnv("VEDETTA_DEEP_LOOP_GRANT", false),
 		HTTPReaderVersion:      getIntEnv("VEDETTA_HTTP_READER", 1),
 		CacheReadDate:          getBoolEnv("VEDETTA_CACHE_READ_DATE", true),

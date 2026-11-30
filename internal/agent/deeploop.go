@@ -69,6 +69,26 @@ var loopTools = []llm.Tool{
 	}},
 }
 
+// loopPapersTool is offered only with the papers trial on (VEDETTA_DEEP_LOOP_PAPERS):
+// the model decides by itself when to use it, from this description alone.
+var loopPapersTool = llm.Tool{Type: "function", Function: llm.ToolFunction{
+	Name: "search_papers",
+	Description: "Search scientific papers (OpenAlex: every discipline, PubMed and arXiv included). Returns title, authors, " +
+		"date, journal, a free full text when there is one, and the start of the abstract. Read a paper with read.",
+	Parameters: json.RawMessage(`{"type":"object","properties":{` +
+		`"query":{"type":"string","description":"The search query, best in English."}},` +
+		`"required":["query"]}`),
+}}
+
+// tools are the tools offered to the model: search and read, and search_papers
+// with the trial on.
+func (l *deepLoop) tools() []llm.Tool {
+	if l.e.papers == nil {
+		return loopTools
+	}
+	return append(slices.Clone(loopTools), loopPapersTool)
+}
+
 // loopPage is a page read in this session: Text is what the model got, the whole
 // page unless it does not fit in the conversation.
 type loopPage struct {
@@ -291,7 +311,11 @@ func (l *deepLoop) step(step, msg string) {
 // tools, the method in one sentence, how to cite, and the half of the method that
 // gets forgotten, saying what was not found. compass adds the sentinel before the
 // research: what the model remembers may be out of date (case 12, 29/10/2026).
-func loopSystemPrompt(lang string, now time.Time, compass, citeRead bool) string {
+func loopSystemPrompt(lang string, now time.Time, compass, citeRead, papers bool) string {
+	tools := "two tools: search(query, lang) and read(url)"
+	if papers {
+		tools = "three tools: search(query, lang), search_papers(query) and read(url)"
+	}
 	memory := ""
 	if compass {
 		memory = loopCompass + "\n"
@@ -301,12 +325,12 @@ func loopSystemPrompt(lang string, now time.Time, compass, citeRead bool) string
 		cite = "Cite with Markdown links to the pages you read, like [title](url). A result you did not open is not a source: give its address if it helps, but do not attribute to it what you have not read."
 	}
 	return hardenLoopSystemPrompt(fmt.Sprintf(`Today is %s.
-You answer the user's question by researching the web with two tools: search(query, lang) and read(url).
+You answer the user's question by researching the web with %s.
 
 Search and read until the pages cover what the user asks, then write the answer the way the user asked for it.
 %sIf something the user asks for (a law, a patent, a person, a figure) cannot be found, say so plainly; do not replace it with namesakes or nearby topics.
 %s Use only URLs that appear in your tool results.
-Write the answer in %s. Do your best.`, now.Format("2 January 2006"), memory, cite, GetLanguageName(lang)))
+Write the answer in %s. Do your best.`, now.Format("2 January 2006"), tools, memory, cite, GetLanguageName(lang)))
 }
 
 const loopCompass = "What you remember stops at your training, and the world has changed since: prices, versions, laws, " +
@@ -368,11 +392,11 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 	info := client.ContextInfo(ctx)
 	l.limit = loopContextLimit(info, config.IsLocalAddress(client.BaseURL()))
 	l.stats.ContextTokens, l.stats.ContextSource, l.stats.ContextLimitChars = info.Tokens, info.Source, l.limit
-	log.Printf("[deeploop] session=%s start max_calls=%d effort=%s timeout=%v sampling=%s keep_reasoning=%t review=%t review_previews=%t compass=%t cite_read=%t link_check=%t review_lines=%t rerank=%t max_results=%d search_lang_auto=%t quote_fallback=%t read_date=%t name_words=%t push=%t grant=%t session_pages=%t quotes=%t context=%d (%s) limit_chars=%d",
-		params.SessionID, l.maxCalls, l.effort, total, l.samplingText(), e.loopSampling.keepReasoning, e.deepLoopReview, e.deepLoopPreviews, e.deepLoopCompass, e.deepLoopCiteRead, l.linkCheck, l.reviewLinesOn, !e.deepLoopNoRerank, l.maxResults(), e.deepLoopSearchAuto, e.deepLoopQuoteRetry, e.cacheReadDate, nameWords.Load(), l.pushOn, l.grantOn, e.deepLoopSessionPages, e.deepLoopQuotes,
+	log.Printf("[deeploop] session=%s start max_calls=%d effort=%s timeout=%v sampling=%s keep_reasoning=%t review=%t review_previews=%t compass=%t cite_read=%t link_check=%t review_lines=%t rerank=%t max_results=%d search_lang_auto=%t quote_fallback=%t read_date=%t name_words=%t push=%t grant=%t session_pages=%t quotes=%t papers=%t context=%d (%s) limit_chars=%d",
+		params.SessionID, l.maxCalls, l.effort, total, l.samplingText(), e.loopSampling.keepReasoning, e.deepLoopReview, e.deepLoopPreviews, e.deepLoopCompass, e.deepLoopCiteRead, l.linkCheck, l.reviewLinesOn, !e.deepLoopNoRerank, l.maxResults(), e.deepLoopSearchAuto, e.deepLoopQuoteRetry, e.cacheReadDate, nameWords.Load(), l.pushOn, l.grantOn, e.deepLoopSessionPages, e.deepLoopQuotes, e.papers != nil,
 		info.Tokens, info.Source, l.limit)
 
-	messages := []llm.Message{{Role: "system", Content: loopSystemPrompt(params.AnswerLanguage, time.Now(), e.deepLoopCompass, e.deepLoopCiteRead)}}
+	messages := []llm.Message{{Role: "system", Content: loopSystemPrompt(params.AnswerLanguage, time.Now(), e.deepLoopCompass, e.deepLoopCiteRead, e.papers != nil)}}
 	start := 0
 	if len(history) > 4 {
 		start = len(history) - 4
@@ -420,7 +444,7 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 		}
 		var tools []llm.Tool
 		if closing == "" {
-			tools = loopTools
+			tools = l.tools()
 		}
 		if n := conversationChars(messages); n > l.stats.ContextPeakChars {
 			l.stats.ContextPeakChars = n
@@ -1103,6 +1127,17 @@ func (l *deepLoop) runTool(ctx context.Context, call llm.ToolCall, closed bool) 
 			return "Error: search needs a query."
 		}
 		return l.search(ctx, &c)
+	case "search_papers":
+		if l.e.papers == nil {
+			c.Result = "error"
+			return fmt.Sprintf("Error: there is no tool %q. The tools are search and read.", call.Function.Name)
+		}
+		c.Query = strings.TrimSpace(argString(args, "query"))
+		if c.Query == "" {
+			c.Result = "error"
+			return "Error: search_papers needs a query."
+		}
+		return l.searchPapers(ctx, &c)
 	case "read":
 		c.URL = strings.TrimSpace(argString(args, "url"))
 		c.Fresh, _ = args["fresh"].(bool)
@@ -1117,8 +1152,51 @@ func (l *deepLoop) runTool(ctx context.Context, call llm.ToolCall, closed bool) 
 		return out
 	default:
 		c.Result = "error"
+		if l.e.papers != nil {
+			return fmt.Sprintf("Error: there is no tool %q. The tools are search, search_papers and read.", call.Function.Name)
+		}
 		return fmt.Sprintf("Error: there is no tool %q. The tools are search and read.", call.Function.Name)
 	}
+}
+
+// searchPapers runs search_papers: like search, with the papers service, and
+// without reordering (the service already ranks by relevance).
+func (l *deepLoop) searchPapers(ctx context.Context, c *loopCall) string {
+	key := "papers|" + strings.ToLower(c.Query)
+	if l.done[key] {
+		l.stats.Repeats++
+		c.Result = "repeated"
+		return "You already ran this search: its results are above in the conversation."
+	}
+	l.done[key] = true
+	l.stats.Searches++
+	l.step("searching", StepMessage(l.params.UILanguage, "loop_search", c.Query))
+	log.Printf("[deeploop] session=%s search_papers query=%q", l.params.SessionID, c.Query)
+	res, err := l.e.papers.Search(ctx, c.Query, search.Options{SessionID: l.params.SessionID, MaxResults: 8})
+	l.rep.AddSearch(err != nil || len(res) == 0)
+	if err != nil || len(res) == 0 {
+		c.Result = "empty"
+		if err != nil {
+			log.Printf("[deeploop] session=%s search_papers error: %v", l.params.SessionID, err)
+		}
+		return "No papers for this search. Try other words, in English."
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Papers for %q:\n\n", c.Query)
+	for _, r := range res {
+		if !isHTTPPrefix(r.URL) {
+			continue
+		}
+		l.addSource(r)
+		l.noteSeenURLs(r.Content)
+		l.seenTexts = append(l.seenTexts, r.Title+"\n"+r.Content)
+		l.previews = append(l.previews, r)
+		b.WriteString(loopResultBlock(pageTitle(r.Title), r.URL, r.Content))
+		b.WriteString("\n")
+	}
+	_ = l.emit(Event{Type: EventSources, Data: BuildSourcesPayload(providerName(l.sp), l.e.ReaderProviderName(), l.sources, l.stats.SearchFallback)})
+	c.Result = "ok"
+	return b.String()
 }
 
 func (l *deepLoop) search(ctx context.Context, c *loopCall) string {

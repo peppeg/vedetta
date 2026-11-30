@@ -208,6 +208,9 @@ func main() {
 	engine.SetDeepLoopSearchLang(cfg.DeepLoopSearchLang)
 	engine.SetDeepLoopQuoteFallback(cfg.DeepLoopQuoteFallback)
 	engine.SetDeepLoopSessionPages(cfg.DeepLoopSessionPages)
+	if cfg.DeepLoopPapers {
+		engine.SetPapersSearch(search.NewPapersProvider(cfg.OpenAlexAPIKey))
+	}
 	engine.SetDeepLoopQuotes(cfg.DeepLoopQuotes)
 	engine.SetDeepLoopPush(cfg.DeepLoopPush)
 	engine.SetDeepLoopGrant(cfg.DeepLoopGrant)
