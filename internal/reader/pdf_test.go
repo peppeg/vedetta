@@ -18,6 +18,12 @@ import (
 // makePDF builds a valid PDF with one page per string (Helvetica text lines)
 // and the given document title.
 func makePDF(title string, pages []string) []byte {
+	return makePDFInfo(fmt.Sprintf("/Title (%s)", title), pages)
+}
+
+// makePDFInfo is makePDF with the entries of the document's information
+// dictionary given as they are written in it.
+func makePDFInfo(info string, pages []string) []byte {
 	var objs []string
 	n := len(pages)
 	kids := make([]string, n)
@@ -37,7 +43,7 @@ func makePDF(title string, pages []string) []byte {
 		objs = append(objs, fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>", 5+2*i))
 		objs = append(objs, fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", stream.Len(), stream.String()))
 	}
-	objs = append(objs, fmt.Sprintf("<< /Title (%s) >>", title))
+	objs = append(objs, fmt.Sprintf("<< %s >>", info))
 
 	var b bytes.Buffer
 	b.WriteString("%PDF-1.4\n")
@@ -81,7 +87,7 @@ func TestPDFReader_ExtractAllPages(t *testing.T) {
 	p := sharedPDFReader(t)
 	data := makePDF("Regole operative", []string{lines("First page", 5), lines("Second page", 5), lines("Third page", 5)})
 
-	title, text, pages, read, err := p.extract(context.Background(), data)
+	title, text, pages, read, _, err := p.extract(context.Background(), data)
 	if err != nil {
 		t.Fatalf("extract: %v", err)
 	}
@@ -98,6 +104,28 @@ func TestPDFReader_ExtractAllPages(t *testing.T) {
 	}
 }
 
+// The dates of the file, from its information dictionary (SPEC_DATA_DELLE_PAGINE).
+func TestPDFReader_FileDates(t *testing.T) {
+	p := sharedPDFReader(t)
+	data := makePDFInfo("/Title (Linee guida) /CreationDate (D:20190503101500+01'00') /ModDate (D:20190504)", []string{lines("Page", 5)})
+	_, _, _, _, dates, err := p.extract(context.Background(), data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !dates.File || dates.Published.Format(time.DateOnly) != "2019-05-03" || dates.Modified.Format(time.DateOnly) != "2019-05-04" {
+		t.Errorf("dates %+v", dates)
+	}
+	_, _, _, _, dates, _ = p.extract(context.Background(), makePDF("t", []string{lines("Page", 5)}))
+	if !dates.Published.IsZero() || !dates.Modified.IsZero() {
+		t.Errorf("no dates in the file, got %+v", dates)
+	}
+	for in, want := range map[string]string{"D:20260320101500+01'00'": "2026-03-20", "20260320": "2026-03-20", "D:2026": "", "": "", "D:20261340": ""} {
+		if got := pdfDate(in); (want == "" && !got.IsZero()) || (want != "" && got.Format(time.DateOnly) != want) {
+			t.Errorf("pdfDate(%q) = %v", in, got)
+		}
+	}
+}
+
 func TestPDFReader_MaxPages(t *testing.T) {
 	// The shared reader with a page limit, so the engine is not started twice.
 	shared := sharedPDFReader(t)
@@ -105,7 +133,7 @@ func TestPDFReader_MaxPages(t *testing.T) {
 	defer func() { shared.cfg.MaxPages = 0 }()
 
 	data := makePDF("t", []string{lines("A", 3), lines("B", 3), lines("C", 3)})
-	_, text, pages, read, err := shared.extract(context.Background(), data)
+	_, text, pages, read, _, err := shared.extract(context.Background(), data)
 	if err != nil {
 		t.Fatalf("extract: %v", err)
 	}
@@ -232,7 +260,7 @@ func TestPDFReader_ExtractOutOfTime(t *testing.T) {
 	data := makePDF("t", []string{lines("A", 3), lines("B", 3)})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, _, _, read, err := p.extract(ctx, data)
+	_, _, _, read, _, err := p.extract(ctx, data)
 	if err == nil {
 		t.Fatalf("no error out of time (pages read %d)", read)
 	}

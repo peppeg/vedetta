@@ -24,6 +24,11 @@ type jinaResponse struct {
 		URL         string `json:"url"`
 		Content     string `json:"content"`
 		Warning     string `json:"warning"`
+		// PublishedTime is Jina's date of the page: what the page declares, or the
+		// server's Last-Modified when it declares nothing (dates.go, isHTTPDate).
+		PublishedTime string `json:"publishedTime"`
+		// Metadata are the page's meta tags, by name or property.
+		Metadata map[string]any `json:"metadata"`
 	} `json:"data"`
 }
 
@@ -86,13 +91,20 @@ func (j *JinaReader) Read(ctx context.Context, targetURL string) (*Document, err
 		title = "No Title"
 	}
 
+	now := time.Now()
+	meta := map[string]string{
+		"description": data.Data.Description,
+	}
+	pub, mod := anyMetaDates(data.Data.Metadata)
+	if pt := data.Data.PublishedTime; pub.IsZero() && !isHTTPDate(pt) {
+		pub = parseDeclaredDate(pt)
+	}
+	setDates(meta, MetaPublished, MetaModified, pub, mod, now)
 	return &Document{
 		Title:       title,
 		URL:         targetURL,
 		Content:     strings.TrimSpace(data.Data.Content),
-		ExtractedAt: time.Now(),
-		Metadata: map[string]string{
-			"description": data.Data.Description,
-		},
+		ExtractedAt: now,
+		Metadata:    meta,
 	}, nil
 }

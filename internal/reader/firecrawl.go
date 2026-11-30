@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -101,10 +102,21 @@ func (fc *FirecrawlClient) Read(ctx context.Context, targetURL string) (*Documen
 		return nil, fmt.Errorf("firecrawl returned non-200 status: %d", resp.StatusCode)
 	}
 
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read firecrawl response: %w", err)
+	}
 	var parsed firecrawlScrapeResp
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, fmt.Errorf("failed to decode firecrawl response: %w", err)
 	}
+	// The page's meta tags, which Firecrawl puts in metadata with its own fields.
+	var tags struct {
+		Data struct {
+			Metadata map[string]any `json:"metadata"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(raw, &tags)
 
 	if !parsed.Success && parsed.Error != "" {
 		return nil, fmt.Errorf("firecrawl scrape error: %s", parsed.Error)
@@ -123,15 +135,21 @@ func (fc *FirecrawlClient) Read(ctx context.Context, targetURL string) (*Documen
 		return nil, fmt.Errorf("%w: firecrawl returned empty markdown content", ErrLowDensityContent)
 	}
 
+	now := time.Now()
+	meta := map[string]string{
+		"description": parsed.Data.Metadata.Description,
+		"source_url":  parsed.Data.Metadata.SourceURL,
+		"source_type": "firecrawl",
+	}
+	// From Firecrawl's documentation, not yet tried on a real answer (no paid
+	// trials, 30/11/2026).
+	pub, mod := anyMetaDates(tags.Data.Metadata)
+	setDates(meta, MetaPublished, MetaModified, pub, mod, now)
 	return &Document{
 		Title:       title,
 		URL:         targetURL,
 		Content:     content,
-		ExtractedAt: time.Now(),
-		Metadata: map[string]string{
-			"description": parsed.Data.Metadata.Description,
-			"source_url":  parsed.Data.Metadata.SourceURL,
-			"source_type": "firecrawl",
-		},
+		ExtractedAt: now,
+		Metadata:    meta,
 	}, nil
 }

@@ -42,6 +42,7 @@ Change one thing at a time, and ask the same question a few times before and aft
 | **Search again without quotes** when a search in quotes finds nothing | Fewer searches, some of them empty | `VEDETTA_DEEP_LOOP_QUOTE_FALLBACK=false` |
 | **The model gets its own reasoning back** at every step | Less text to send | `VEDETTA_DEEP_LOOP_KEEP_REASONING=false` |
 | **Follow-ups see the pages already read** | Every question starts from zero | `VEDETTA_DEEP_LOOP_SESSION_PAGES=false` |
+| **The date of each page.** The model sees when a page says it was published and updated, and so do you in "Pages read". Only the dates the page declares in its data: not a date in its text, nor the one the server sends | The model knows today's date, but not when what it reads was written | `VEDETTA_PAGE_DATES=false` |
 
 The checks can be turned off too, one by one. They are the reason Vedetta exists, so this is
 mainly to see what they change:

@@ -185,6 +185,7 @@ type Config struct {
 	DeepLoopGrant          bool          // Deep a ciclo: at the cap, a research still opening new pages gets more calls, twice at most (docs/SPEC_PERMESSO_SPECIALE.md)
 	HTTPReaderVersion      int           // how the http and browser readers turn HTML into text: 1 (today) or 2 (links, article header, table cells) (Piano dopo audit 3.5)
 	CacheReadDate          bool          // Deep a ciclo: a page read on another day (from the cache) says when, to the model and in "Pagine lette" (Piano dopo audit 3.6)
+	PageDates              bool          // Deep a ciclo: the dates a page declares, to the model above the page and in "Pagine lette" (docs/SPEC_DATA_DELLE_PAGINE.md)
 	DeepLoopNameWords      bool          // Deep a ciclo: the sentinel looks for names as whole words, not inside longer ones (Piano dopo audit 4.1)
 	LangDetect             int           // how the answer's language is read from the question: 2 (default: the asking words weigh more; titles and quotes less) or 1 (the old way) (Piano dopo audit 4.3)
 	CacheMode              string        // V25-R1: off | record | replay
@@ -313,6 +314,7 @@ func Load() *Config {
 		DeepLoopGrant:          getBoolEnv("VEDETTA_DEEP_LOOP_GRANT", false),
 		HTTPReaderVersion:      getIntEnv("VEDETTA_HTTP_READER", 1),
 		CacheReadDate:          getBoolEnv("VEDETTA_CACHE_READ_DATE", true),
+		PageDates:              getBoolEnv("VEDETTA_PAGE_DATES", true),
 		DeepLoopNameWords:      getBoolEnv("VEDETTA_DEEP_LOOP_NAME_WORDS", false),
 		LangDetect:             getIntEnv("VEDETTA_LANG_DETECT", 2),
 		DeepLoopReviewLines:    getBoolEnv("VEDETTA_DEEP_LOOP_REVIEW_LINES", false),

@@ -83,10 +83,19 @@ var loopPapersTool = llm.Tool{Type: "function", Function: llm.ToolFunction{
 // tools are the tools offered to the model: search and read, and search_papers
 // with the trial on.
 func (l *deepLoop) tools() []llm.Tool {
-	if l.papers == nil {
-		return loopTools
+	tools := loopTools
+	if l.e.pageDates {
+		tools = slices.Clone(loopTools)
+		for i := range tools {
+			if tools[i].Function.Name == "read" {
+				tools[i].Function.Description = loopReadDatedDescription
+			}
+		}
 	}
-	return append(slices.Clone(loopTools), loopPapersTool)
+	if l.papers == nil {
+		return tools
+	}
+	return append(slices.Clone(tools), loopPapersTool)
 }
 
 // loopPage is a page read in this session: Text is what the model got, the whole
@@ -96,7 +105,8 @@ type loopPage struct {
 	Title   string
 	Text    string
 	Partial bool
-	ReadOn  time.Time // when the page was read, if it comes from Vedetta's memory (read more than loopMemoryAge ago); zero otherwise
+	ReadOn  time.Time    // when the page was read, if it comes from Vedetta's memory (read more than loopMemoryAge ago); zero otherwise
+	Dates   reader.Dates // the dates the page declares (loopdates.go)
 }
 
 // loopCall is one tool call, for the session record and the steps shown.
@@ -393,8 +403,8 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 	info := client.ContextInfo(ctx)
 	l.limit = loopContextLimit(info, config.IsLocalAddress(client.BaseURL()))
 	l.stats.ContextTokens, l.stats.ContextSource, l.stats.ContextLimitChars = info.Tokens, info.Source, l.limit
-	log.Printf("[deeploop] session=%s start max_calls=%d effort=%s timeout=%v sampling=%s keep_reasoning=%t review=%t review_previews=%t compass=%t cite_read=%t link_check=%t review_lines=%t rerank=%t max_results=%d search_lang_auto=%t quote_fallback=%t read_date=%t name_words=%t push=%t grant=%t session_pages=%t quotes=%t papers=%t context=%d (%s) limit_chars=%d",
-		params.SessionID, l.maxCalls, l.effort, total, l.samplingText(), e.loopSampling.keepReasoning, e.deepLoopReview, e.deepLoopPreviews, e.deepLoopCompass, e.deepLoopCiteRead, l.linkCheck, l.reviewLinesOn, !e.deepLoopNoRerank, l.maxResults(), e.deepLoopSearchAuto, e.deepLoopQuoteRetry, e.cacheReadDate, nameWords.Load(), l.pushOn, l.grantOn, e.deepLoopSessionPages, e.deepLoopQuotes, l.papers != nil,
+	log.Printf("[deeploop] session=%s start max_calls=%d effort=%s timeout=%v sampling=%s keep_reasoning=%t review=%t review_previews=%t compass=%t cite_read=%t link_check=%t review_lines=%t rerank=%t max_results=%d search_lang_auto=%t quote_fallback=%t read_date=%t page_dates=%t name_words=%t push=%t grant=%t session_pages=%t quotes=%t papers=%t context=%d (%s) limit_chars=%d",
+		params.SessionID, l.maxCalls, l.effort, total, l.samplingText(), e.loopSampling.keepReasoning, e.deepLoopReview, e.deepLoopPreviews, e.deepLoopCompass, e.deepLoopCiteRead, l.linkCheck, l.reviewLinesOn, !e.deepLoopNoRerank, l.maxResults(), e.deepLoopSearchAuto, e.deepLoopQuoteRetry, e.cacheReadDate, e.pageDates, nameWords.Load(), l.pushOn, l.grantOn, e.deepLoopSessionPages, e.deepLoopQuotes, l.papers != nil,
 		info.Tokens, info.Source, l.limit)
 
 	messages := []llm.Message{{Role: "system", Content: loopSystemPrompt(params.AnswerLanguage, time.Now(), e.deepLoopCompass, e.deepLoopCiteRead, l.papers != nil)}}
@@ -411,7 +421,7 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 		l.stats.SessionPages = len(l.earlier)
 		log.Printf("[deeploop] session=%s earlier pages of the session: %d in the cache, %d gone", params.SessionID, l.stats.SessionPages, l.stats.SessionPagesGone)
 	}
-	messages = append(messages, llm.Message{Role: "user", Content: earlierPagesNote(l.earlier) + query})
+	messages = append(messages, llm.Message{Role: "user", Content: earlierPagesNote(l.earlier, e.pageDates) + query})
 
 	reconciler := NewReconciler(NewFactStore()).WithSourceURLs(nil).WithLinkVerifier(l.verifyLink).WithLanguage(params.AnswerLanguage)
 	var fullAnswer, fullThinking strings.Builder
@@ -1393,7 +1403,7 @@ func (l *deepLoop) read(ctx context.Context, c *loopCall) string {
 	if title == "" {
 		title = c.URL
 	}
-	page := &loopPage{URL: c.URL, Title: title, Text: doc.Content}
+	page := &loopPage{URL: c.URL, Title: title, Text: doc.Content, Dates: doc.Dates()}
 	head := ""
 	// A PDF the reader could not finish says so, as a page cut below does
 	// (Piano dopo audit 1.5 / R9).
@@ -1431,6 +1441,9 @@ func (l *deepLoop) read(ctx context.Context, c *loopCall) string {
 	}
 	l.addSource(search.Result{Title: title, URL: c.URL, Content: strings.ToValidUTF8(preview, "")})
 	c.Result = "ok"
+	if l.e.pageDates {
+		return head + loopPageBlockDated("Page", pageTitle(page.Title), page.URL, loopDateLine(page.Dates), page.Text)
+	}
 	return head + loopPageBlock("Page", pageTitle(page.Title), page.URL, page.Text)
 }
 
@@ -1640,6 +1653,9 @@ func (l *deepLoop) bibliography(lang string) string {
 	for i, k := range l.pageOrder {
 		p := l.pages[k]
 		fmt.Fprintf(&b, "%d. [%s](%s)", i+1, strings.ReplaceAll(p.Title, "]", ")"), p.URL)
+		if note := pageDatesNote(lang, p.Dates); l.e.pageDates && note != "" {
+			b.WriteString(" (" + note + ")")
+		}
 		if p.Partial {
 			b.WriteString(" (" + StepMessage(lang, "loop_page_partial") + ")")
 		}
@@ -1678,6 +1694,15 @@ func (l *deepLoop) evidence(query string, history []storage.TurnMessage) []strin
 	}
 	for _, p := range l.earlier {
 		out = append(out, p.Title+"\n"+p.Text)
+	}
+	if l.e.pageDates {
+		// The model saw the dates on the line above each page.
+		for _, k := range l.pageOrder {
+			out = append(out, pageDateTexts(l.pages[k].Dates)...)
+		}
+		for _, p := range l.earlier {
+			out = append(out, pageDateTexts(p.Dates)...)
+		}
 	}
 	return out
 }

@@ -98,15 +98,19 @@ func (b *BrowserReader) Read(ctx context.Context, targetURL string) (*Document, 
 	if title == "" {
 		title = "No Title"
 	}
+	now := time.Now()
+	meta := map[string]string{
+		"description": description,
+		"source_type": "browser",
+	}
+	pub, mod := HTMLDates([]byte(html))
+	setDates(meta, MetaPublished, MetaModified, pub, mod, now)
 	doc := &Document{
 		Title:       title,
 		URL:         targetURL,
 		Content:     content,
-		ExtractedAt: time.Now(),
-		Metadata: map[string]string{
-			"description": description,
-			"source_type": "browser",
-		},
+		ExtractedAt: now,
+		Metadata:    meta,
 	}
 	log.Printf("[browser] session=%s url=%s chars=%d ms=%d", SessionIDFromContext(ctx), targetURL, len(content), time.Since(start).Milliseconds())
 	if marker := BlockPageMarker(doc); marker != "" {

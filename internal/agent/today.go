@@ -24,8 +24,11 @@ var monthNames = map[string][12]string{
 }
 
 // localDate writes a day in the answer's language: 6 novembre 2026, 6. November 2026.
-func localDate(lang string, t time.Time) string {
-	t = t.Local()
+func localDate(lang string, t time.Time) string { return calendarDate(lang, t.Local()) }
+
+// calendarDate is localDate for a day as it is, in its own time zone: the date a
+// page declares is the day the page wrote.
+func calendarDate(lang string, t time.Time) string {
 	names, ok := monthNames[NormalizeLanguage(lang)]
 	if !ok {
 		names = monthNames["en"]

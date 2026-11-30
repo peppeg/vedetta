@@ -214,6 +214,7 @@ func main() {
 	engine.SetDeepLoopGrant(cfg.DeepLoopGrant)
 	engine.SetDeepThought(cfg.DeepThought)
 	engine.SetCacheReadDate(cfg.CacheReadDate)
+	engine.SetPageDates(cfg.PageDates)
 	agent.SetNameWords(cfg.DeepLoopNameWords)
 	agent.SetLangDetectV2(cfg.LangDetect >= 2)
 	engine.SetDeepLoopReviewLines(cfg.DeepLoopReviewLines)

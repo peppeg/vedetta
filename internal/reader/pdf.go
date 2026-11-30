@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"regexp"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -130,7 +131,7 @@ func (p *PDFReader) Read(ctx context.Context, targetURL string) (*Document, erro
 		return nil, err
 	}
 	start := time.Now()
-	title, text, pages, read, err := p.extract(ctx, data)
+	title, text, pages, read, dates, err := p.extract(ctx, data)
 	if err != nil {
 		return nil, err
 	}
@@ -148,17 +149,20 @@ func (p *PDFReader) Read(ctx context.Context, targetURL string) (*Document, erro
 	if title == "" {
 		title = titleFromURL(targetURL)
 	}
+	now := time.Now()
+	meta := map[string]string{
+		"source_type": "pdf",
+		"pages":       strconv.Itoa(pages),
+		"pages_read":  strconv.Itoa(read),
+		"truncated":   strconv.FormatBool(truncated),
+	}
+	setDates(meta, MetaFileCreated, MetaFileModified, dates.Published, dates.Modified, now)
 	return &Document{
 		Title:       title,
 		URL:         targetURL,
 		Content:     content,
-		ExtractedAt: time.Now(),
-		Metadata: map[string]string{
-			"source_type": "pdf",
-			"pages":       strconv.Itoa(pages),
-			"pages_read":  strconv.Itoa(read),
-			"truncated":   strconv.FormatBool(truncated),
-		},
+		ExtractedAt: now,
+		Metadata:    meta,
 	}, nil
 }
 
@@ -194,15 +198,15 @@ func (p *PDFReader) download(ctx context.Context, targetURL string) ([]byte, err
 }
 
 // extract returns the document title (metadata), the text of the pages read,
-// the page count and how many pages were read.
-func (p *PDFReader) extract(ctx context.Context, data []byte) (title, text string, pages, read int, err error) {
+// the page count, how many pages were read, and the file's dates (metadata).
+func (p *PDFReader) extract(ctx context.Context, data []byte) (title, text string, pages, read int, dates Dates, err error) {
 	if err := p.lock(ctx); err != nil {
-		return "", "", 0, 0, err
+		return "", "", 0, 0, Dates{}, err
 	}
 	defer p.unlock()
 	inst, err := p.instanceLocked()
 	if err != nil {
-		return "", "", 0, 0, fmt.Errorf("pdf engine: %w", err)
+		return "", "", 0, 0, Dates{}, fmt.Errorf("pdf engine: %w", err)
 	}
 	defer func() {
 		p.lastUse = time.Now()
@@ -211,22 +215,31 @@ func (p *PDFReader) extract(ctx context.Context, data []byte) (title, text strin
 
 	doc, err := inst.OpenDocument(&requests.OpenDocument{File: &data})
 	if err != nil {
-		return "", "", 0, 0, fmt.Errorf("pdf open failed: %w", err)
+		return "", "", 0, 0, Dates{}, fmt.Errorf("pdf open failed: %w", err)
 	}
 	defer inst.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: doc.Document})
 
 	if meta, err := inst.FPDF_GetMetaText(&requests.FPDF_GetMetaText{Document: doc.Document, Tag: "Title"}); err == nil {
 		title = strings.TrimSpace(meta.Value)
 	}
+	// The dates of the file, which are not always the document's: a report scanned
+	// or saved again later has the day of that.
+	dates.File = true
+	if meta, err := inst.FPDF_GetMetaText(&requests.FPDF_GetMetaText{Document: doc.Document, Tag: "CreationDate"}); err == nil {
+		dates.Published = pdfDate(meta.Value)
+	}
+	if meta, err := inst.FPDF_GetMetaText(&requests.FPDF_GetMetaText{Document: doc.Document, Tag: "ModDate"}); err == nil {
+		dates.Modified = pdfDate(meta.Value)
+	}
 	count, err := inst.FPDF_GetPageCount(&requests.FPDF_GetPageCount{Document: doc.Document})
 	if err != nil {
-		return "", "", 0, 0, fmt.Errorf("pdf page count failed: %w", err)
+		return "", "", 0, 0, Dates{}, fmt.Errorf("pdf page count failed: %w", err)
 	}
 	pages = count.PageCount
 	if err := ctx.Err(); err != nil {
 		// Out of time before the first page (waiting for the engine): a timeout,
 		// not a PDF without text, which the cache would store (Piano dopo audit 1.5).
-		return "", "", pages, 0, fmt.Errorf("pdf reader: out of time before reading a page: %w", err)
+		return "", "", pages, 0, Dates{}, fmt.Errorf("pdf reader: out of time before reading a page: %w", err)
 	}
 	limit := pages
 	if p.cfg.MaxPages > 0 && limit > p.cfg.MaxPages {
@@ -242,13 +255,28 @@ func (p *PDFReader) extract(ctx context.Context, data []byte) (title, text strin
 			ByIndex: &requests.PageByIndex{Document: doc.Document, Index: i},
 		}})
 		if err != nil {
-			return "", "", 0, 0, fmt.Errorf("pdf page %d: %w", i+1, err)
+			return "", "", 0, 0, Dates{}, fmt.Errorf("pdf page %d: %w", i+1, err)
 		}
 		b.WriteString(cleanPDFText(page.Text))
 		b.WriteString("\n\n")
 		read++
 	}
-	return title, b.String(), pages, read, nil
+	return title, b.String(), pages, read, dates, nil
+}
+
+// pdfDateRe is the day of a PDF date, "D:20260320101500+01'00'".
+var pdfDateRe = regexp.MustCompile(`^(?:D:)?(\d{4})(\d{2})(\d{2})`)
+
+// pdfDate is the day of a PDF date, zero when it has none.
+func pdfDate(s string) time.Time {
+	m := pdfDateRe.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil {
+		return time.Time{}
+	}
+	y, _ := strconv.Atoi(m[1])
+	mo, _ := strconv.Atoi(m[2])
+	d, _ := strconv.Atoi(m[3])
+	return validDay(y, mo, d)
 }
 
 // instanceLocked starts the PDFium engine on first use. Must hold the turn.

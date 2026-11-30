@@ -119,7 +119,7 @@ func TestPDFReader_WaitingStopsWithTheCaller(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { _, _, _, _, err := p.extract(ctx, []byte("%PDF-")); done <- err }()
+	go func() { _, _, _, _, _, err := p.extract(ctx, []byte("%PDF-")); done <- err }()
 	select {
 	case err := <-done:
 		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrLowDensityContent) {

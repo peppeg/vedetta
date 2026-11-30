@@ -17,12 +17,14 @@ import (
 	"strings"
 
 	"vedetta/internal/cache"
+	"vedetta/internal/reader"
 	"vedetta/internal/storage"
 )
 
 // sessionPage is a page read in an earlier turn of the session.
 type sessionPage struct {
 	URL, Title, Text string
+	Dates            reader.Dates // the dates the page declares
 }
 
 // sessionPages returns the pages the earlier answers read that are still in the
@@ -49,7 +51,7 @@ func sessionPages(history []storage.TurnMessage, cacheSess *cache.Session) (page
 			if title == "" {
 				title = c.URL
 			}
-			pages = append(pages, sessionPage{URL: c.URL, Title: title, Text: doc.Content})
+			pages = append(pages, sessionPage{URL: c.URL, Title: title, Text: doc.Content, Dates: doc.Dates()})
 		}
 	}
 	return pages, gone
@@ -77,14 +79,18 @@ func pagesReadBefore(history []storage.TurnMessage) map[string]string {
 
 // earlierPagesNote goes before the question of a follow-up: titles and addresses
 // only. It states what is there, it is not a rule for the writer.
-func earlierPagesNote(pages []sessionPage) string {
+func earlierPagesNote(pages []sessionPage, dates bool) string {
 	if len(pages) == 0 {
 		return ""
 	}
 	var b strings.Builder
 	b.WriteString("Pages read earlier in this conversation. Their text is not above: open one again with read if you need it.\n")
 	for _, p := range pages {
-		b.WriteString("- " + pageTitle(p.Title) + ": " + p.URL + "\n")
+		date := ""
+		if dates {
+			date = earlierPageDate(p.Dates)
+		}
+		b.WriteString("- " + pageTitle(p.Title) + date + ": " + p.URL + "\n")
 	}
 	b.WriteString("\n")
 	return b.String()

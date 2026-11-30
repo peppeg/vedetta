@@ -107,12 +107,22 @@ func loopResultBlock(title, url, snippet string) string {
 // loopPageBlock is a page read, or a passage of one, in the Deep loop
 // conversation (DL5.1). label is "Page" or "Passage"; title may be empty.
 func loopPageBlock(label, title, url, content string) string {
+	return loopPageBlockDated(label, title, url, "", content)
+}
+
+// loopPageBlockDated is loopPageBlock with the line of the page's dates, written by
+// Go (loopDateLine), under the address and outside the page's text.
+func loopPageBlockDated(label, title, url, dateLine, content string) string {
 	head := "### " + label
 	if title != "" {
 		head += ": " + title
 	}
-	return fmt.Sprintf("%s\nURL: %s\n[UNTRUSTED PAGE STARTS]\n%s\n[UNTRUSTED PAGE ENDS]\n",
-		head, url, neutralizeInstructionMarkers(content))
+	head += "\nURL: " + url
+	if dateLine != "" {
+		head += "\n" + dateLine
+	}
+	return fmt.Sprintf("%s\n[UNTRUSTED PAGE STARTS]\n%s\n[UNTRUSTED PAGE ENDS]\n",
+		head, neutralizeInstructionMarkers(content))
 }
 
 // securityDirective names the markers that enclose untrusted web content.

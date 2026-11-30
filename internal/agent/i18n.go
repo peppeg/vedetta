@@ -765,6 +765,27 @@ var stepMessages = map[string]map[string]string{
 		"fr": "lue le %s à %s",
 		"es": "leída el %s a las %s",
 	},
+	"loop_page_published": {
+		"it": "pubblicata il %s",
+		"en": "published %s",
+		"de": "veröffentlicht am %s",
+		"fr": "publiée le %s",
+		"es": "publicada el %s",
+	},
+	"loop_page_updated": {
+		"it": "aggiornata il %s",
+		"en": "updated %s",
+		"de": "aktualisiert am %s",
+		"fr": "mise à jour le %s",
+		"es": "actualizada el %s",
+	},
+	"loop_page_file_date": {
+		"it": "file PDF del %s",
+		"en": "PDF file of %s",
+		"de": "PDF-Datei vom %s",
+		"fr": "fichier PDF du %s",
+		"es": "archivo PDF del %s",
+	},
 	"loop_page_read_on": {
 		"it": "letta il %s",
 		"en": "read on %s",

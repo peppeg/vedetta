@@ -1,0 +1,4 @@
+{
+  "_comment": "Page dates (docs/SPEC_DATA_DELLE_PAGINE.md), 30/11/2026: the home config with the dates on (the default of the branch feat/page-dates). The 'after' of the before/after on the question of real case 31. Run with bench_instance.sh prepare --profile page-dates --live NAME.",
+  "_env": {"VEDETTA_PAGE_DATES": "true"}
+}

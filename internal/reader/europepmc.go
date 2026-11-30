@@ -53,6 +53,7 @@ type europePMCCore struct {
 			Title        string `json:"title"`
 			AuthorString string `json:"authorString"`
 			PubYear      string `json:"pubYear"`
+			FirstPub     string `json:"firstPublicationDate"`
 			AbstractText string `json:"abstractText"`
 			JournalInfo  struct {
 				Journal struct {
@@ -120,12 +121,15 @@ func (e *EuropePMCReader) Read(ctx context.Context, targetURL string) (*Document
 		}
 		b.WriteString("Abstract\n")
 		b.WriteString(strings.Join(strings.Fields(abstract), " "))
+		now := time.Now()
+		meta := map[string]string{"source": "europepmc", "pmid": pmid}
+		setDates(meta, MetaPublished, MetaModified, parseDeclaredDate(r.FirstPub), time.Time{}, now)
 		return &Document{
 			Title:       title,
 			URL:         targetURL,
 			Content:     b.String(),
-			Metadata:    map[string]string{"source": "europepmc", "pmid": pmid},
-			ExtractedAt: time.Now(),
+			Metadata:    meta,
+			ExtractedAt: now,
 		}, nil
 	}
 	return nil, fmt.Errorf("europepmc has no record for PMID %s", pmid)

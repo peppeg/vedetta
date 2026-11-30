@@ -107,7 +107,8 @@ func (h *DirectHTTPClient) readChecked(ctx context.Context, targetURL string) (*
 		// Cut at the limit, perhaps inside a letter: that is not another encoding.
 		bodyBytes = wholeRunes(bodyBytes)
 	}
-	title, desc, content, err := extractHTMLTextFrom(toUTF8(bodyBytes, resp.Header.Get("Content-Type")), resp.Request.URL.String(), httpReaderV2.Load())
+	page := toUTF8(bodyBytes, resp.Header.Get("Content-Type"))
+	title, desc, content, err := extractHTMLTextFrom(page, resp.Request.URL.String(), httpReaderV2.Load())
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse html: %w", err)
 	}
@@ -121,15 +122,19 @@ func (h *DirectHTTPClient) readChecked(ctx context.Context, targetURL string) (*
 		title = "No Title"
 	}
 
+	now := time.Now()
+	meta := map[string]string{
+		"description": desc,
+		"source_type": "html",
+	}
+	pub, mod := HTMLDates(page)
+	setDates(meta, MetaPublished, MetaModified, pub, mod, now)
 	return &Document{
 		Title:       title,
 		URL:         targetURL,
 		Content:     trimmedContent,
-		ExtractedAt: time.Now(),
-		Metadata: map[string]string{
-			"description": desc,
-			"source_type": "html",
-		},
+		ExtractedAt: now,
+		Metadata:    meta,
 	}, nil
 }
 

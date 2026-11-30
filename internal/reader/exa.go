@@ -35,9 +35,10 @@ type exaContentsRequest struct {
 
 type exaContentsResponse struct {
 	Results []struct {
-		Title string `json:"title"`
-		URL   string `json:"url"`
-		Text  string `json:"text"`
+		Title         string `json:"title"`
+		URL           string `json:"url"`
+		Text          string `json:"text"`
+		PublishedDate string `json:"publishedDate"` // Exa's date of the page, when it has one
 	} `json:"results"`
 	Statuses []struct {
 		Status string `json:"status"`
@@ -146,14 +147,23 @@ func (e *ExaReader) Read(ctx context.Context, targetURL string) (*Document, erro
 	if title == "" {
 		title = "No Title"
 	}
+	now := time.Now()
+	meta := map[string]string{
+		"source_type": "exa",
+		"exa_source":  source,
+	}
+	// Exa's own date: from its documentation, not yet tried on a real answer (no
+	// paid trials, 30/11/2026).
+	pub := time.Time{}
+	if pd := res.PublishedDate; !isHTTPDate(pd) {
+		pub = parseDeclaredDate(pd)
+	}
+	setDates(meta, MetaPublished, MetaModified, pub, time.Time{}, now)
 	return &Document{
 		Title:       title,
 		URL:         targetURL,
 		Content:     content,
-		ExtractedAt: time.Now(),
-		Metadata: map[string]string{
-			"source_type": "exa",
-			"exa_source":  source,
-		},
+		ExtractedAt: now,
+		Metadata:    meta,
 	}, nil
 }
