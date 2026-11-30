@@ -19,7 +19,9 @@ are over, the model writes with what it has and says what it could not verify.
 | What the answer says it did | "I consulted the archives" is compared with the pages really opened |
 | Addresses that came from no search and no page | opens them: if the page is not there, or does not name what the link says, the link goes |
 
-The model corrects the draft, and may search and read a little more to do it.
+The model corrects the draft, and may search and read a little more to do it. The
+correction does not go back to the model: the names it adds that are in nothing the
+model saw are listed in the notes, with the words of the pages spelled almost like them.
 
 **4. Answer.** You see it now, with the notes: searches made, pages read, sentences to
 check. For each sentence Vedetta also asks the model for the passage that says it, and

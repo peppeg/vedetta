@@ -83,12 +83,14 @@ func answerSentences(answer string) []string {
 }
 
 // abbreviations do not end a sentence: "L. 7 agosto 1990, n. 241, artt. 12–15 del
-// D.Lgs. 33/2013" is one (case 14, 29/10/2026). "ecc." and "etc." often do end one.
+// D.Lgs. 33/2013" is one (case 14, 29/10/2026); so is "Mrs. Doubtfire" (case 30,
+// 28/11/2026). "ecc." and "etc." often do end one.
 var abbreviations = map[string]bool{}
 
 func init() {
 	for _, w := range strings.Fields("n nn art artt co lett par es cfr pag pp vol cap fig sig dott dr avv on prof ing " +
-		"no nos vs approx d.lgs lgs d.l d.p.r d.m s.p.a s.r.l p.a u.s e.g i.e") {
+		"no nos vs approx d.lgs lgs d.l d.p.r d.m s.p.a s.r.l p.a u.s e.g i.e " +
+		"mr mrs ms st") {
 		abbreviations[w] = true
 	}
 }

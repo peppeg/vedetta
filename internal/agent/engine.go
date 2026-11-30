@@ -110,6 +110,7 @@ type Engine struct {
 	deepThought          atomic.Bool // every question gets the answer (deepthought.go), Settings only
 	cacheReadDate        bool        // a page read on another day says when, VEDETTA_CACHE_READ_DATE
 	pageDates            bool        // a page read says the dates it declares, VEDETTA_PAGE_DATES
+	rewriteNames         bool        // the names born in the rewrite and seen nowhere go in the notes, VEDETTA_DEEP_LOOP_REWRITE_NAMES
 	deepLoopReviewLines  atomic.Bool // after the review the model rewrites only the lines sent back, VEDETTA_DEEP_LOOP_REVIEW_LINES or Settings (map R3)
 
 	// papers is the search of the search_papers tool; empty = the tool is not offered
@@ -231,6 +232,11 @@ func (e *Engine) SetCacheReadDate(enabled bool) { e.cacheReadDate = enabled }
 // SetPageDates makes a Deep loop page read say the dates it declares: to the model,
 // on a line above the page, and in "Pagine lette" (docs/SPEC_DATA_DELLE_PAGINE.md).
 func (e *Engine) SetPageDates(enabled bool) { e.pageDates = enabled }
+
+// SetRewriteNames makes the Deep loop look, at the end, at the names of the answer
+// that were not in the first draft, and put in the notes those found in nothing the
+// model saw (docs/SPEC_NOMI_RISCRITTURA.md).
+func (e *Engine) SetRewriteNames(enabled bool) { e.rewriteNames = enabled }
 
 // SetDeepLoopReviewLines makes the sentinel ask for the lines it sent back instead of
 // the whole answer again. Off by default. Settings can change it while Vedetta runs:

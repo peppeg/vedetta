@@ -476,6 +476,20 @@ var stepMessages = map[string]map[string]string{
 		"fr": "autres phrases : %d",
 		"es": "más frases: %d",
 	},
+	"loop_rewrite_names": {
+		"it": "Nomi comparsi nella revisione che non stanno nelle pagine lette né nelle anteprime (forse tradotti, dalla memoria del modello o inventati): %d.",
+		"en": "Names that appeared in the revision and are not in the pages read nor in the previews (perhaps translated, from the model's memory or made up): %d.",
+		"de": "Namen, die bei der Überarbeitung hinzukamen und weder in den gelesenen Seiten noch in den Vorschauen stehen (vielleicht übersetzt, aus dem Modellwissen oder erfunden): %d.",
+		"fr": "Noms apparus lors de la révision, absents des pages lues et des aperçus (peut-être traduits, issus de la mémoire du modèle ou inventés) : %d.",
+		"es": "Nombres aparecidos en la revisión que no están en las páginas leídas ni en las vistas previas (quizá traducidos, de la memoria del modelo o inventados): %d.",
+	},
+	"loop_rewrite_names_near": {
+		"it": "nelle pagine: %s",
+		"en": "in the pages: %s",
+		"de": "in den Seiten: %s",
+		"fr": "dans les pages : %s",
+		"es": "en las páginas: %s",
+	},
 	"loop_start": {
 		"it": "Ricerca guidata dal modello: cerca e legge finché le pagine coprono la domanda",
 		"en": "Model-driven research: searching and reading until the pages cover the question",

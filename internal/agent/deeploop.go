@@ -154,6 +154,8 @@ type LoopStats struct {
 	// L4: distinctive numbers of the answer, and those not in the sources seen.
 	NumbersChecked int          `json:"numbers_checked"`
 	NumbersMissing []NumberMiss `json:"numbers_missing,omitempty"`
+	// Names born in the rewrite and found in nothing the model saw (loopnames.go).
+	RewriteNames []NameMiss `json:"rewrite_names,omitempty"`
 	// The sentinel's turn (loopreview.go): the draft and what was sent back.
 	Reviewed    bool         `json:"reviewed,omitempty"`
 	ReviewItems []ReviewItem `json:"review_items,omitempty"`
@@ -403,8 +405,8 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 	info := client.ContextInfo(ctx)
 	l.limit = loopContextLimit(info, config.IsLocalAddress(client.BaseURL()))
 	l.stats.ContextTokens, l.stats.ContextSource, l.stats.ContextLimitChars = info.Tokens, info.Source, l.limit
-	log.Printf("[deeploop] session=%s start max_calls=%d effort=%s timeout=%v sampling=%s keep_reasoning=%t review=%t review_previews=%t compass=%t cite_read=%t link_check=%t review_lines=%t rerank=%t max_results=%d search_lang_auto=%t quote_fallback=%t read_date=%t page_dates=%t name_words=%t push=%t grant=%t session_pages=%t quotes=%t papers=%t context=%d (%s) limit_chars=%d",
-		params.SessionID, l.maxCalls, l.effort, total, l.samplingText(), e.loopSampling.keepReasoning, e.deepLoopReview, e.deepLoopPreviews, e.deepLoopCompass, e.deepLoopCiteRead, l.linkCheck, l.reviewLinesOn, !e.deepLoopNoRerank, l.maxResults(), e.deepLoopSearchAuto, e.deepLoopQuoteRetry, e.cacheReadDate, e.pageDates, nameWords.Load(), l.pushOn, l.grantOn, e.deepLoopSessionPages, e.deepLoopQuotes, l.papers != nil,
+	log.Printf("[deeploop] session=%s start max_calls=%d effort=%s timeout=%v sampling=%s keep_reasoning=%t review=%t review_previews=%t compass=%t cite_read=%t link_check=%t review_lines=%t rerank=%t max_results=%d search_lang_auto=%t quote_fallback=%t read_date=%t page_dates=%t rewrite_names=%t name_words=%t push=%t grant=%t session_pages=%t quotes=%t papers=%t context=%d (%s) limit_chars=%d",
+		params.SessionID, l.maxCalls, l.effort, total, l.samplingText(), e.loopSampling.keepReasoning, e.deepLoopReview, e.deepLoopPreviews, e.deepLoopCompass, e.deepLoopCiteRead, l.linkCheck, l.reviewLinesOn, !e.deepLoopNoRerank, l.maxResults(), e.deepLoopSearchAuto, e.deepLoopQuoteRetry, e.cacheReadDate, e.pageDates, e.rewriteNames, nameWords.Load(), l.pushOn, l.grantOn, e.deepLoopSessionPages, e.deepLoopQuotes, l.papers != nil,
 		info.Tokens, info.Source, l.limit)
 
 	messages := []llm.Message{{Role: "system", Content: loopSystemPrompt(params.AnswerLanguage, time.Now(), e.deepLoopCompass, e.deepLoopCiteRead, l.papers != nil)}}
@@ -742,6 +744,10 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 	l.stats.LinksVerified = reconciler.VerifiedURLs()
 	if l.stats.Calls > 0 {
 		l.stats.NumbersChecked, l.stats.NumbersMissing = checkAnswerNumbers(fullAnswer.String(), l.numbersSeen(l.evidence(query, history), l.sourceAndPageURLs(true)))
+		if e.rewriteNames && l.stats.Draft != "" {
+			// The draft was sent back: what the rewrite added was checked by nobody.
+			l.stats.RewriteNames = rewriteNames(fullAnswer.String(), l.stats.Draft, params.AnswerLanguage, l.namesSeen(query, history))
+		}
 	}
 	anchorTexts := make(map[string]anchorSource, len(l.pages)+len(l.verified))
 	for k, p := range l.pages {
@@ -772,9 +778,9 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 	}
 	anchors := anchorCitations(fullAnswer.String(), anchorTexts, pool, StepMessage(params.AnswerLanguage, "deduction_label"))
 	searches, empty := l.rep.Searches()
-	log.Printf("[telemetry] session=%s deeploop turns=%d calls=%d searches=%d empty=%d reads=%d pages_read=%d unreadable=%d repeats=%d closed_by=%s pages_cited=%d links_verified=%d/%d links_dropped=%d numbers_missing=%d/%d answer_chars=%d thinking_chars=%d pages_partial=%d context=%d (%s) limit_chars=%d peak_chars=%d",
+	log.Printf("[telemetry] session=%s deeploop turns=%d calls=%d searches=%d empty=%d reads=%d pages_read=%d unreadable=%d repeats=%d closed_by=%s pages_cited=%d links_verified=%d/%d links_dropped=%d numbers_missing=%d/%d rewrite_names=%d answer_chars=%d thinking_chars=%d pages_partial=%d context=%d (%s) limit_chars=%d peak_chars=%d",
 		params.SessionID, l.stats.Turns, l.stats.Calls, searches, empty, l.stats.Reads, l.stats.PagesRead, l.stats.Unreadable,
-		l.stats.Repeats, l.stats.ClosedBy, l.stats.PagesCited, l.stats.LinksVerified, l.stats.LinksChecked, reconciler.DroppedPhantomURLs(), len(l.stats.NumbersMissing), l.stats.NumbersChecked, fullAnswer.Len(), fullThinking.Len(), l.stats.PagesPartial,
+		l.stats.Repeats, l.stats.ClosedBy, l.stats.PagesCited, l.stats.LinksVerified, l.stats.LinksChecked, reconciler.DroppedPhantomURLs(), len(l.stats.NumbersMissing), l.stats.NumbersChecked, nameMissCount(l.stats.RewriteNames), fullAnswer.Len(), fullThinking.Len(), l.stats.PagesPartial,
 		l.stats.ContextTokens, l.stats.ContextSource, l.stats.ContextLimitChars, l.stats.ContextPeakChars)
 	var cacheStats *cache.Stats
 	if cacheSess != nil {
@@ -810,6 +816,7 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 			searchTroubleNote(params.AnswerLanguage, l.stats.SearchFallback, l.rep.Unresponsive()) +
 			workClaimsNote(params.AnswerLanguage, l.stats.WorkClaims) +
 			numbersNote(params.AnswerLanguage, l.stats.NumbersChecked, l.stats.NumbersMissing) +
+			rewriteNamesNote(params.AnswerLanguage, l.stats.RewriteNames) +
 			quotesNote(params.AnswerLanguage, l.stats) +
 			readerFallbackNote(params.AnswerLanguage, l.cr, params.SessionID)
 	}
@@ -1723,6 +1730,12 @@ func (l *deepLoop) sourceAndPageURLs(previews bool) []string {
 		out = append(out, p.URL)
 	}
 	return out
+}
+
+// namesSeen is what the model saw, for the names: the evidence and the addresses of
+// the pages and results, where a site's name often is. The same as review's.
+func (l *deepLoop) namesSeen(query string, history []storage.TurnMessage) string {
+	return strings.Join(append(l.evidence(query, history), l.sourceAndPageURLs(true)...), "\n")
 }
 
 // review is the sentinel's check of the draft. Without research the only source

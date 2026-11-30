@@ -140,27 +140,39 @@ func reviewDraft(draft, lang string, have map[string]bool, seen string) []Review
 	for _, m := range misses {
 		numbers[m.Sentence] = m.Missing
 	}
-	present := namesInText(seen)
-	if nameWords.Load() {
-		present = namesAsWords(seen)
-	}
+	present := namesPresent(seen)
 	var out []ReviewItem
 	for _, s := range answerSentences(draft) {
 		if strings.HasPrefix(s, "#") {
 			continue // a heading names a topic, it does not state it
 		}
-		var names []string
-		for _, n := range sentenceNames(s, lang) {
-			k := nameKey(n)
-			if !present(k) && !(isAcronymPlural(n) && present(k[:len(k)-1])) {
-				names = append(names, n)
-			}
-		}
+		names := missingNames(s, lang, present)
 		if len(names) > 0 || len(numbers[s]) > 0 {
 			out = append(out, ReviewItem{Sentence: s, Numbers: numbers[s], Names: names})
 		}
 	}
 	return out
+}
+
+// namesPresent is the check of names against what was seen: anywhere in it, or as
+// whole words with VEDETTA_DEEP_LOOP_NAME_WORDS.
+func namesPresent(seen string) func(key string) bool {
+	if nameWords.Load() {
+		return namesAsWords(seen)
+	}
+	return namesInText(seen)
+}
+
+// missingNames are the names of sentence s that present does not find.
+func missingNames(s, lang string, present func(key string) bool) []string {
+	var names []string
+	for _, n := range sentenceNames(s, lang) {
+		k := nameKey(n)
+		if !present(k) && !(isAcronymPlural(n) && present(k[:len(k)-1])) {
+			names = append(names, n)
+		}
+	}
+	return names
 }
 
 // nameWords is VEDETTA_DEEP_LOOP_NAME_WORDS: names are looked for as whole words of
