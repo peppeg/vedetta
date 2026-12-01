@@ -1774,8 +1774,12 @@ function procItem(tr, kind, html) {
 }
 function addThinking(tr, chunk) {
   if (!tr.thinkEl) { const li = procItem(tr, 'think', '<div class="think"></div>'); tr.thinkEl = li.querySelector('.think'); tr.thinkEl.onclick = function () { this.classList.toggle('clamp') } }
+  // Asked before the text goes in, as in procItem: a big piece (the first 300
+  // characters of a held draft come in one go) would look like a reader who
+  // scrolled up, and the panel would stop following.
+  const wrap = tr.q('.tl-wrap'), stick = wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight < 40;
   tr.thinkEl.textContent += chunk;
-  const wrap = tr.q('.tl-wrap'); if (wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight < 80) wrap.scrollTop = wrap.scrollHeight;
+  if (stick) wrap.scrollTop = wrap.scrollHeight;
 }
 const searchChip = (q, n) => `<div class="chips"><span class="chip">${ICON.search}${esc(q)}${n ? `<small>${esc(t('results')(n))}</small>` : ''}</span></div>`;
 const readChip = (u, title) => `<div class="chips"><a class="chip" href="${esc(webURL(u))}" target="_blank" rel="noopener">${fav(u)}${esc(host(u))}${title ? `<small>${esc(title)}</small>` : ''}</a></div>`;
