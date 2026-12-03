@@ -318,3 +318,26 @@ func TestCompositeProvider_SessionMapBounded(t *testing.T) {
 		t.Errorf("session map exceeded bound: got %d, max %d", size, maxSessionFallbackEntries)
 	}
 }
+
+// Why a session's searches went on down the chain: a service that found nothing
+// is not a service that failed (case 38, 3/12/2026).
+func TestCompositeProvider_FallbackKinds(t *testing.T) {
+	empty := &mockProvider{name: "degoog", results: []Result{}}
+	broken := &mockProvider{name: "degoog", err: errors.New("timeout")}
+	backup := &mockProvider{name: "searxng", results: []Result{{Title: "r", URL: "https://r.test"}}}
+	for name, c := range map[string]struct {
+		first         Provider
+		failed, empty bool
+	}{"found nothing": {empty, false, true}, "failed": {broken, true, false}} {
+		comp := NewCompositeProvider(CompositeConfig{Providers: []Provider{c.first, backup}, FallbackOnEmpty: true})
+		if _, err := comp.Search(context.Background(), "q", Options{SessionID: "s1"}); err != nil {
+			t.Fatal(err)
+		}
+		if failed, isEmpty := comp.FallbackKinds("s1"); failed != c.failed || isEmpty != c.empty {
+			t.Errorf("%s: failed=%t empty=%t", name, failed, isEmpty)
+		}
+		if failed, isEmpty := comp.FallbackKinds("other"); failed || isEmpty {
+			t.Errorf("%s: another session", name)
+		}
+	}
+}

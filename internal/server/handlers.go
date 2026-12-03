@@ -272,6 +272,8 @@ func (h *Handlers) ListSessions(w http.ResponseWriter, r *http.Request) {
 // sessionQueryOf reads the list's parameters (map R4): days=N keeps the sessions of
 // the last N days (the sidebar), all=1 lists every one (the Library), q= keeps those
 // whose title or questions have its words. With none of them: the latest 100, as before.
+// origin=page or origin=api keeps those asked from there (the API's have their own
+// page); limit=N keeps at most N.
 func sessionQueryOf(r *http.Request) storage.SessionQuery {
 	v := r.URL.Query()
 	q := storage.SessionQuery{Limit: 100, Match: strings.TrimSpace(v.Get("q"))}
@@ -281,6 +283,12 @@ func sessionQueryOf(r *http.Request) storage.SessionQuery {
 	if d, err := strconv.Atoi(v.Get("days")); err == nil && d > 0 {
 		q.Limit = 0
 		q.Since = time.Now().AddDate(0, 0, -d)
+	}
+	if o := v.Get("origin"); o == storage.OriginPage || o == storage.OriginAPI {
+		q.Origin = o
+	}
+	if n, err := strconv.Atoi(v.Get("limit")); err == nil && n > 0 {
+		q.Limit = n
 	}
 	return q
 }

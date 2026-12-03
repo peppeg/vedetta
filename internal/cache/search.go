@@ -53,6 +53,14 @@ func (w *cachedSearch) FallbackStatus(sessionID ...string) (bool, string) {
 	return false, ""
 }
 
+// FallbackKinds forwards to the wrapped provider.
+func (w *cachedSearch) FallbackKinds(sessionID string) (bool, bool) {
+	if fb, ok := w.inner.(search.FallbackKindReporter); ok {
+		return fb.FallbackKinds(sessionID)
+	}
+	return false, false
+}
+
 // ResetFallback forwards to the wrapped provider.
 func (w *cachedSearch) ResetFallback(sessionID ...string) {
 	if fb, ok := w.inner.(search.FallbackResetter); ok {

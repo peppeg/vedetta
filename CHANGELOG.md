@@ -7,7 +7,10 @@
   as data: the pages read with their dates, the pages that did not open, the state of each
   link, the numbers and names not found. The API's researches run one at a time (up to 10
   wait), while those of the page never wait. If the model does not answer, the program knows at
-  once. They are in the Library, marked "API".
+  once. On the page they have their own list, "API searches", under the Library, and they stay
+  out of Recent and of the Library.
+- **The note on the backup search service** says why it was used: when the main service found
+  nothing, it no longer says the main service "did not always answer".
 - **Names sent back:** when a page the model read writes a name almost the same ("Besidotech",
   where the decree read writes BESIDETECH), the model is shown that spelling with the name, so
   it can correct a misspelling. Translations stay as they are.

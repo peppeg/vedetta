@@ -268,7 +268,14 @@ type SessionQuery struct {
 	Limit int       // at most this many, the most recent first; 0 = all
 	Since time.Time // only sessions updated at or after it; zero = no limit
 	Match string    // only sessions whose title or one of whose questions has every word of it
+	// Origin keeps the sessions asked from one place: OriginPage (the page) or
+	// OriginAPI; "" = all. The page lists the API's apart (3/12/2026).
+	Origin string
 }
+
+// OriginPage names, in a SessionQuery, the sessions asked from the page: their
+// stored origin is empty.
+const OriginPage = "page"
 
 // FindSessions lists sessions, the most recently updated first. Match ignores case
 // and accents, and looks at the title and at every question of the session.
@@ -299,6 +306,9 @@ func (s *Storage) FindSessions(q SessionQuery) ([]SessionSummary, error) {
 		if !q.Since.IsZero() && sm.UpdatedAt.Before(q.Since) {
 			break // ordered by updated_at: the rest is older
 		}
+		if q.Origin != "" && q.Origin != originName(sm.Origin) {
+			continue
+		}
 		if len(words) > 0 {
 			text := foldText(sm.Title + " " + questions)
 			ok := true
@@ -319,6 +329,14 @@ func (s *Storage) FindSessions(q SessionQuery) ([]SessionSummary, error) {
 		}
 	}
 	return list, rows.Err()
+}
+
+// originName is where a session was asked: its stored origin, or OriginPage.
+func originName(stored string) string {
+	if stored == "" {
+		return OriginPage
+	}
+	return stored
 }
 
 // foldText lowers a text and takes the accents off its letters, so that a search

@@ -153,7 +153,7 @@ func waitStatus(t *testing.T, h *Handlers, id, want string) apiResearch {
 }
 
 // Start, go away, come back: the answer and the notes apart, the checks as data,
-// and the research in the Library with its mark.
+// and the research on the page of the API's researches.
 func TestAPIv1_StartAndResult(t *testing.T) {
 	m := newFakeModel(t, true)
 	h, store := newAPIHandlers(t, m.srv.URL)
@@ -197,6 +197,15 @@ func TestAPIv1_StartAndResult(t *testing.T) {
 	list, err := store.FindSessions(storage.SessionQuery{})
 	if err != nil || len(list) != 1 || list[0].Origin != storage.OriginAPI {
 		t.Fatalf("Library: %+v %v", list, err)
+	}
+	// Not in the page's Recent and Library: on the page of the API's researches.
+	for query, want := range map[string]int{"?days=8&origin=page": 0, "?all=1&origin=page": 0, "?all=1&origin=api": 1, "?origin=api&limit=1": 1} {
+		rec := httptest.NewRecorder()
+		h.ListSessions(rec, httptest.NewRequest(http.MethodGet, "/api/sessions"+query, nil))
+		var got []map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got) != want {
+			t.Errorf("%s: %s", query, rec.Body.String())
+		}
 	}
 	if !json.Valid(apiDo(h, http.MethodGet, "/api/v1/research/"+start.ID, "").Body.Bytes()) {
 		t.Fatal("not JSON")

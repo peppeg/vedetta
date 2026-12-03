@@ -22,6 +22,8 @@ type CompositeConfig struct {
 type sessionFallback struct {
 	used     bool
 	reason   string
+	failed   bool // a service of the chain failed
+	empty    bool // a service of the chain found nothing
 	lastSeen time.Time
 }
 
@@ -128,7 +130,18 @@ func (c *CompositeProvider) ResetFallback(sessionID ...string) {
 	c.sessions = make(map[string]*sessionFallback)
 }
 
-func (c *CompositeProvider) recordFallback(sessionID string, reason string) {
+// FallbackKinds says whether a service of the chain failed, and whether one found
+// nothing, in the session's searches.
+func (c *CompositeProvider) FallbackKinds(sessionID string) (failed, empty bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if sf, ok := c.sessions[sessionID]; ok {
+		return sf.failed, sf.empty
+	}
+	return false, false
+}
+
+func (c *CompositeProvider) recordFallback(sessionID string, reason string, empty bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -146,6 +159,11 @@ func (c *CompositeProvider) recordFallback(sessionID string, reason string) {
 			c.sessions[sessionID] = sf
 		}
 		sf.used = true
+		if empty {
+			sf.empty = true
+		} else {
+			sf.failed = true
+		}
 		sf.lastSeen = time.Now()
 		if sf.reason == "" {
 			sf.reason = reason
@@ -221,7 +239,7 @@ func (c *CompositeProvider) Search(ctx context.Context, query string, opts Optio
 		res, pErr := p.Search(ctx, cleanQuery, opts)
 		if pErr != nil {
 			if len(academicResults) > 0 {
-				c.recordFallback(sessID, fmt.Sprintf("%s degradato (%v)", p.Name(), pErr))
+				c.recordFallback(sessID, fmt.Sprintf("%s degradato (%v)", p.Name(), pErr), false)
 				return academicResults, nil
 			}
 			return nil, pErr
@@ -239,7 +257,7 @@ func (c *CompositeProvider) Search(ctx context.Context, query string, opts Optio
 		if pErr != nil {
 			lastErr = pErr
 			reason := fmt.Sprintf("%s degradato (%v)", p.Name(), pErr)
-			c.recordFallback(sessID, reason)
+			c.recordFallback(sessID, reason, false)
 			log.Printf("[composite] chain provider [%d] %s returned error: %v", idx, p.Name(), pErr)
 			continue
 		}
@@ -247,7 +265,7 @@ func (c *CompositeProvider) Search(ctx context.Context, query string, opts Optio
 		if len(res) == 0 {
 			if c.fallbackOnEmpty && idx < len(c.chain)-1 {
 				reason := fmt.Sprintf("%s nessun risultato", p.Name())
-				c.recordFallback(sessID, reason)
+				c.recordFallback(sessID, reason, true)
 				log.Printf("[composite] chain provider [%d] %s returned 0 results, fallbackOnEmpty active, advancing", idx, p.Name())
 				continue
 			}
@@ -265,7 +283,7 @@ func (c *CompositeProvider) Search(ctx context.Context, query string, opts Optio
 		if len(academicResults) > 0 {
 			// Record primary failure even when academic succeeded
 			if lastErr != nil {
-				c.recordFallback(sessID, fmt.Sprintf("chain degradata (%v)", lastErr))
+				c.recordFallback(sessID, fmt.Sprintf("chain degradata (%v)", lastErr), false)
 			}
 			return academicResults, nil
 		}

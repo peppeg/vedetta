@@ -119,7 +119,7 @@ The other fields of a research: `turn`, `turns` (answers saved in the conversati
 | `pages_unreadable` | pages the model asked for that did not open: `url`, `reason` |
 | `links` | each link of the answer, once, with its `state` (below) |
 | `checks` | the checks: `quotes` (`done`, or why there are no quotes), `sentences` and `sentences_quoted` (sentences asked for a quote, and those whose quote was found on a page read), `numbers_checked`, `numbers_missing` (`sentence`, `numbers` found nowhere the model saw), `names_missing` (names added after the review and found nowhere: `sentence`, `names`, `near`, spellings close to each name seen in the sources), `sent_back` (sentences the review sent back to the model) |
-| `search` | `queries`, `empty`, `engines_silent` (engines that did not answer), `fallback` (some searches went to the backup service) |
+| `search` | `queries`, `empty`, `engines_silent` (engines that did not answer), `fallback` (some searches went to the backup service) and `fallback_why` (`failed`: the main service did not answer; `empty`: it found nothing; `both`) |
 | `details` | `not_saved` for an answer saved before December 2026: pages, links and language were not kept as data then |
 
 The states of a link:
@@ -140,16 +140,18 @@ much weight to give it.
   (`202`, `"status": "stopping"`). One that is waiting leaves the queue (`200`,
   `"status": "stopped"`). `409 not_running` if it is over.
 - `DELETE /api/v1/research/{id}` deletes the conversation with all its turns, like Delete
-  in the Library.
+  on the page.
 - `GET /api/v1/research/{id}/events?from=N` gives the events of a running research as the
   page gets them (Server-Sent Events). These events belong to the page and can change
   between versions. A program should rely on the status.
 
-## In the Library
+## On the page
 
-The API's researches are in the Library like the others, marked **API**. You can read them,
-continue them and delete them from the page, and what Vedetta keeps (see
-[Your data](your-data.md)) applies to them too.
+The API's researches have a page of their own, **API searches**, under the Library in the
+menu. It appears once there is one. They are not in Recent or in the Library, so a program
+that asks often does not crowd them. You can find them, read them, continue them and delete
+them from there, as in the Library, and what Vedetta keeps (see [Your data](your-data.md))
+applies to them too. A research of the API continued from the page stays on that page.
 
 ## Examples
 

@@ -340,6 +340,41 @@ func TestDeepLoop_SearchFallbackIsDeclared(t *testing.T) {
 	}
 }
 
+// emptyFallbackSearch: the main service answered with nothing, and the search went
+// to the backup.
+type emptyFallbackSearch struct{ fallbackSearch }
+
+func (emptyFallbackSearch) FallbackKinds(string) (bool, bool) { return false, true }
+
+// The note says why the backup was used: a service that found nothing did answer
+// (case 38, 3/12/2026).
+func TestDeepLoop_SearchFallbackWhy(t *testing.T) {
+	sp := &emptyFallbackSearch{fallbackSearch{mockSearchProvider{results: []search.Result{{Title: "r", URL: "https://real.test/r", Content: "x"}}}}}
+	s := &scriptedLLM{models: halogenTestModels, turns: []string{
+		callTurn("c1", "search", `{"query":"one"}`),
+		contentTurn("Risposta. " + prose(50)),
+	}}
+	run, stats := runLoopMetaWith(t, http.HandlerFunc(s.handler), sp, &mockReader{})
+	if run.err != nil {
+		t.Fatal(run.err)
+	}
+	if !strings.Contains(run.answer, "Quando il servizio di ricerca principale non ha trovato niente, la ricerca è stata rifatta con il servizio di riserva.") ||
+		strings.Contains(run.answer, "non ha sempre risposto") {
+		t.Errorf("note: %q", run.answer)
+	}
+	if !stats.SearchFallback || stats.SearchFallbackWhy != "empty" {
+		t.Errorf("stats: %t %q", stats.SearchFallback, stats.SearchFallbackWhy)
+	}
+	for why, want := range map[string]string{
+		"failed": "non ha sempre risposto", "both": "a volte non ha risposto o non ha trovato niente", "": "",
+	} {
+		note := searchTroubleNote("it", why, nil)
+		if (want == "") != (note == "") || !strings.Contains(note, want) {
+			t.Errorf("%q: %q", why, note)
+		}
+	}
+}
+
 // selectiveReader opens only the pages it has; the others fail.
 type selectiveReader struct{ ok map[string]reader.Document }
 

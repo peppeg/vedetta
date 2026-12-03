@@ -191,8 +191,10 @@ type LoopStats struct {
 	QuotePages   int         `json:"quote_pages,omitempty"`   // pages offered
 	QuoteSeconds int         `json:"quote_seconds,omitempty"` // the cost of the request
 	QuoteLines   int         `json:"quote_lines,omitempty"`   // sentences with a readable line in the reply, "none" included
-	// Some searches went to the backup search service (Piano dopo audit 1.9 / R1).
-	SearchFallback bool `json:"search_fallback,omitempty"`
+	// Some searches went to the backup search service (Piano dopo audit 1.9 / R1),
+	// and why: "failed" (a service did not answer), "empty" (it found nothing), "both".
+	SearchFallback    bool   `json:"search_fallback,omitempty"`
+	SearchFallbackWhy string `json:"search_fallback_why,omitempty"`
 	// The lines sent back when only those are rewritten, and what came of it (loopreview.go).
 	ReviewLines    []LanguageSlip `json:"review_lines,omitempty"`
 	ReviewLinesHow string         `json:"review_lines_how,omitempty"`
@@ -819,7 +821,7 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 			linkReviewNote(params.AnswerLanguage, l.stats) +
 			reviewUnfinishedNote(params.AnswerLanguage, l.stats) +
 			reviewSkippedNote(params.AnswerLanguage, l.stats) +
-			searchTroubleNote(params.AnswerLanguage, l.stats.SearchFallback, l.rep.Unresponsive()) +
+			searchTroubleNote(params.AnswerLanguage, l.searchFallbackWhy(), l.rep.Unresponsive()) +
 			workClaimsNote(params.AnswerLanguage, l.stats.WorkClaims) +
 			numbersNote(params.AnswerLanguage, l.stats.NumbersChecked, l.stats.NumbersMissing) +
 			rewriteNamesNote(params.AnswerLanguage, l.stats.RewriteNames) +
@@ -1361,12 +1363,36 @@ func (l *deepLoop) noteSearchFallback() {
 	}})
 }
 
-// searchTroubleNote says that searches went to the backup service and which
-// engines did not answer, without counting how many searches.
-func searchTroubleNote(lang string, fallback bool, silent []search.EngineFailure) string {
+// searchFallbackWhy is why searches went to the backup service ("" when none did),
+// kept in the stats.
+func (l *deepLoop) searchFallbackWhy() string {
+	if !l.stats.SearchFallback {
+		return ""
+	}
+	why := "failed"
+	if fk, ok := l.sp.(search.FallbackKindReporter); ok {
+		switch failed, empty := fk.FallbackKinds(l.params.SessionID); {
+		case failed && empty:
+			why = "both"
+		case empty:
+			why = "empty"
+		}
+	}
+	l.stats.SearchFallbackWhy = why
+	return why
+}
+
+// searchTroubleNote says that searches went to the backup service, and why, and
+// which engines did not answer, without counting how many searches.
+func searchTroubleNote(lang, fallbackWhy string, silent []search.EngineFailure) string {
 	note := ""
-	if fallback {
+	switch fallbackWhy {
+	case "failed":
 		note += "\n\n*" + StepMessage(lang, "loop_note_search_fallback") + "*"
+	case "empty":
+		note += "\n\n*" + StepMessage(lang, "loop_note_search_fallback_empty") + "*"
+	case "both":
+		note += "\n\n*" + StepMessage(lang, "loop_note_search_fallback_both") + "*"
 	}
 	if len(silent) > 0 {
 		names := make([]string, len(silent))

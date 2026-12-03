@@ -814,6 +814,20 @@ var stepMessages = map[string]map[string]string{
 		"fr": "Le service de recherche principal n'a pas toujours répondu : certaines recherches ont été faites avec le service de secours.",
 		"es": "El servicio de búsqueda principal no siempre respondió: algunas búsquedas se hicieron con el servicio de reserva.",
 	},
+	"loop_note_search_fallback_empty": {
+		"it": "Quando il servizio di ricerca principale non ha trovato niente, la ricerca è stata rifatta con il servizio di riserva.",
+		"en": "When the main search service found nothing, the search was made again with the backup service.",
+		"de": "Wenn der Hauptsuchdienst nichts gefunden hat, wurde die Suche mit dem Ersatzdienst wiederholt.",
+		"fr": "Quand le service de recherche principal n'a rien trouvé, la recherche a été refaite avec le service de secours.",
+		"es": "Cuando el servicio de búsqueda principal no encontró nada, la búsqueda se repitió con el servicio de reserva.",
+	},
+	"loop_note_search_fallback_both": {
+		"it": "Il servizio di ricerca principale a volte non ha risposto o non ha trovato niente: quelle ricerche sono state rifatte con il servizio di riserva.",
+		"en": "The main search service sometimes did not answer or found nothing: those searches were made again with the backup service.",
+		"de": "Der Hauptsuchdienst hat manchmal nicht geantwortet oder nichts gefunden: Diese Suchen wurden mit dem Ersatzdienst wiederholt.",
+		"fr": "Le service de recherche principal n'a parfois pas répondu ou n'a rien trouvé : ces recherches ont été refaites avec le service de secours.",
+		"es": "El servicio de búsqueda principal a veces no respondió o no encontró nada: esas búsquedas se repitieron con el servicio de reserva.",
+	},
 	"loop_note_engines_silent": {
 		"it": "Motori di ricerca che non hanno risposto ad alcune ricerche: %s.",
 		"en": "Search engines that did not answer some searches: %s.",

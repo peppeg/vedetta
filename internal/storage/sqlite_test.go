@@ -708,4 +708,14 @@ func TestStorage_Origin(t *testing.T) {
 			}
 		}
 	}
+	// The page lists them apart: the Recent and the Library the page's, a page of
+	// their own the API's.
+	for origin, want := range map[string]string{OriginPage: page.ID, OriginAPI: api.ID} {
+		for _, q := range []SessionQuery{{Origin: origin}, {Origin: origin, Match: "domanda"}, {Origin: origin, Limit: 1}} {
+			list, err := s.FindSessions(q)
+			if err != nil || len(list) != 1 || list[0].ID != want {
+				t.Errorf("%+v: %+v %v", q, list, err)
+			}
+		}
+	}
 }

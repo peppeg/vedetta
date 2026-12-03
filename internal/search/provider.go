@@ -42,6 +42,14 @@ type FallbackReporter interface {
 	FallbackStatus(sessionID ...string) (used bool, reason string)
 }
 
+// FallbackKindReporter says why a session's searches went on to the next service
+// of the chain: one failed, or one found nothing (fallback on empty). The note of
+// the answer says which (case 38, 3/12/2026: "did not always answer" read as a
+// broken service when it had answered with nothing).
+type FallbackKindReporter interface {
+	FallbackKinds(sessionID string) (failed, empty bool)
+}
+
 // FallbackResetter allows resetting fallback state before a new search session.
 type FallbackResetter interface {
 	ResetFallback(sessionID ...string)

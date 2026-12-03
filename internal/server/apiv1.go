@@ -566,7 +566,8 @@ type apiSearch struct {
 	Queries       int      `json:"queries"`
 	Empty         int      `json:"empty"`
 	EnginesSilent []string `json:"engines_silent"`
-	Fallback      bool     `json:"fallback"` // some searches went to the backup service
+	Fallback      bool     `json:"fallback"`               // some searches went to the backup service
+	FallbackWhy   string   `json:"fallback_why,omitempty"` // failed, empty (the main one found nothing), both
 }
 
 func apiResultOf(msg storage.TurnMessage) *apiResult {
@@ -594,7 +595,7 @@ func apiResultOf(msg storage.TurnMessage) *apiResult {
 		res.Details = "not_saved"
 		return res
 	}
-	res.Search.Fallback = loop.SearchFallback
+	res.Search.Fallback, res.Search.FallbackWhy = loop.SearchFallback, loop.SearchFallbackWhy
 	if loop.Pages != nil {
 		res.PagesRead = loop.Pages
 	}

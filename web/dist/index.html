@@ -84,6 +84,7 @@ svg{display:block}
 .nav{display:flex;align-items:center;gap:12px;height:36px;padding:0 12px;border-radius:10px;color:var(--text-2);white-space:nowrap;text-decoration:none;width:100%;flex:none}
 .nav:hover{background:var(--surface-2);color:var(--text)}
 .nav.on{background:var(--surface-2);color:var(--text)}
+.nav[hidden]{display:none}
 .side-label{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--faint);padding:16px 12px 6px;white-space:nowrap;flex:none}
 .sessions{flex:1;min-height:0;margin:0 -4px;padding:0 4px}
 .sess{display:flex;align-items:center;gap:6px;border-radius:8px;color:var(--muted);font-size:13.5px}
@@ -106,12 +107,12 @@ svg{display:block}
 .lib-find{width:100%;height:42px;padding:0 14px;border-radius:12px;border:1px solid var(--line-2);background:var(--surface);color:var(--text);font:inherit;font-size:14.5px}
 .lib-find:focus{outline:none;border-color:var(--accent)}
 .lib-count{font-size:12.5px;color:var(--faint);margin:10px 2px 6px}
+.lib-note{font-size:13.5px;color:var(--muted);margin:-8px 2px 18px}
 .lib-group{font-size:11.5px;color:var(--faint);padding:18px 2px 6px}
 .lib-row{display:flex;align-items:center;gap:10px;border-top:1px solid var(--line);border-radius:0}
 .lib-row a{flex:1;min-width:0;padding:11px 2px;text-decoration:none;color:var(--text-2);font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lib-row a:hover{color:var(--text)}
 .lib-row time{font-size:12px;color:var(--faint);white-space:nowrap;flex:none}
-.api-tag{font-size:11px;line-height:16px;color:var(--faint);border:1px solid var(--line);border-radius:4px;padding:0 5px;flex:none;margin-right:6px;white-space:nowrap}
 .lib-row .del{width:28px;height:28px;border-radius:6px;display:grid;place-items:center;color:var(--faint);flex:none}
 .lib-row .del:hover{color:var(--bad)}
 .lib-row .del.armed{color:var(--bad);background:color-mix(in srgb,var(--bad) 14%,transparent)}
@@ -579,6 +580,7 @@ a.chip:hover{border-color:var(--line-2);color:var(--text)}
       <button class="new-btn" id="newBtn"><svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span class="lbl" data-t="new_search"></span><kbd>Ctrl K</kbd></button>
       <button class="nav" id="navHome"><svg class="ico" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></svg><span class="lbl">Home</span></button>
       <button class="nav" id="navLibrary"><svg class="ico" viewBox="0 0 24 24"><path d="M6 4h10l4 4v12H6z"/><path d="M9 4v6l2.5-1.5L14 10V4"/></svg><span class="lbl" data-t="library"></span></button>
+      <button class="nav" id="navApi" hidden><svg class="ico" viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg><span class="lbl" data-t="api_page"></span></button>
       <div class="side-label" data-t="recent"></div>
       <div class="sessions scroll" id="sessions"></div>
     </div>
@@ -657,7 +659,8 @@ a.chip:hover{border-color:var(--line-2);color:var(--text)}
     <!-- library (map R4) -->
     <section class="library view scroll" id="libraryView">
       <div class="library-in">
-        <h1 data-t="library"></h1>
+        <h1 data-t="library" id="libTitle"></h1>
+        <div class="lib-note" id="libNote" data-t="api_page_note" hidden></div>
         <input class="lib-find" id="libFind" type="search" autocomplete="off">
         <div class="lib-count" id="libCount"></div>
         <div id="libList"></div>
@@ -882,7 +885,7 @@ const T = {
     no_answer: 'Nessuna risposta: il modello non ha prodotto testo.', http_error: 'Vedetta non risponde', busy: 'Una ricerca è già in corso.',
     empty_session: 'Questa ricerca non ha risposte salvate.', retry: 'Riprova', stop: 'Ferma la ricerca', running: 'Ricerca in corso', stopped_empty: 'Ricerca interrotta prima della risposta.',
     sent_back: 'frasi rimandate al modello per la verifica', tag_read: 'letta', tag_cited: 'citata',
-    api_mark: 'da API', api_tip: 'Chiesta da un programma attraverso l’API',
+    api_page: 'Ricerche API', api_page_note: 'Le ricerche chieste da un programma attraverso l’API. Non sono nei Recenti né nella Libreria.',
     lib_find: 'Cerca nel titolo e nelle domande', lib_count: n => n === 1 ? '1 ricerca' : `${n} ricerche`, lib_found: n => n === 1 ? '1 ricerca trovata' : `${n} ricerche trovate`, lib_none: 'Nessuna ricerca trovata.',
     side_more: 'Tutte le ricerche, nella Libreria', side_none_recent: 'Nessuna ricerca negli ultimi 7 giorni.',
     reopen_partial: 'Risposta parziale: la ricerca si è fermata prima della fine.', reopen_fallback: 'Il servizio di ricerca scelto ha avuto problemi: alcune ricerche sono passate a quello di riserva.',
@@ -994,7 +997,7 @@ const T = {
     no_answer: 'No answer: the model produced no text.', http_error: 'Vedetta is not responding', busy: 'A search is already running.',
     empty_session: 'This search has no saved answers.', retry: 'Retry', stop: 'Stop the research', running: 'Research running', stopped_empty: 'Research interrupted before the answer.',
     sent_back: 'sentences sent back to the model for checking', tag_read: 'read', tag_cited: 'cited',
-    api_mark: 'API', api_tip: 'Asked by a program through the API',
+    api_page: 'API searches', api_page_note: 'The searches a program asked for through the API. They are not in Recent or in the Library.',
     lib_find: 'Search titles and questions', lib_count: n => n === 1 ? '1 search' : `${n} searches`, lib_found: n => n === 1 ? '1 search found' : `${n} searches found`, lib_none: 'No search found.',
     side_more: 'All searches, in the Library', side_none_recent: 'No searches in the last 7 days.',
     reopen_partial: 'Partial answer: the research stopped before the end.', reopen_fallback: 'The chosen search service had problems: some searches went to the backup one.',
@@ -2232,7 +2235,11 @@ function onEvent(tr, type, data) {
 /* ---------- stored sessions ---------- */
 let sessions = [], armed = null;
 async function loadSessions() {
-  try { const r = await fetch('/api/sessions?days=8'); if (r.ok) sessions = await r.json() || [] } catch { }
+  // the API's searches have their own page, so the Recent keep only the page's (3/12)
+  const [mine, api] = await Promise.all(['/api/sessions?days=8&origin=page', '/api/sessions?origin=api&limit=1']
+    .map(u => fetch(u).then(r => r.ok ? r.json() : null).catch(() => null)));
+  if (mine) sessions = mine;
+  if (api) $('#navApi').hidden = !api.length;
   renderSessions();
 }
 function renderSessions() {
@@ -2245,12 +2252,10 @@ function renderSessions() {
   recent.forEach(s => {
     const g = dayGroup(s.updated_at || s.created_at);
     if (g !== last) { html += `<div class="sess-group">${esc(t(g))}</div>`; last = g }
-    html += `<div class="sess ${s.id === sessionId ? 'on' : ''}" data-id="${esc(s.id)}"><a href="?session=${esc(s.id)}" title="${esc(s.title)}">${esc(s.title || t('new_search'))}</a>${apiTag(s)}${s.live ? `<span class="run-dot" title="${esc(t('running'))}"></span>` : ''}<button class="del${armed === s.id ? ' armed' : ''}" title="${esc(t('confirm_delete'))}">${ICON.trash}</button></div>`;
+    html += `<div class="sess ${s.id === sessionId ? 'on' : ''}" data-id="${esc(s.id)}"><a href="?session=${esc(s.id)}" title="${esc(s.title)}">${esc(s.title || t('new_search'))}</a>${s.live ? `<span class="run-dot" title="${esc(t('running'))}"></span>` : ''}<button class="del${armed === s.id ? ' armed' : ''}" title="${esc(t('confirm_delete'))}">${ICON.trash}</button></div>`;
   });
   el.innerHTML = html + more;
 }
-// a search a program asked through /api/v1 (map §4, item 00)
-function apiTag(s) { return s.origin === 'api' ? `<span class="api-tag" title="${esc(t('api_tip'))}">${esc(t('api_mark'))}</span>` : '' }
 // today, yesterday, the last 7 days, older
 function dayGroup(ts) {
   const day = 864e5, now = new Date(), start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -2258,7 +2263,7 @@ function dayGroup(ts) {
   return x >= start ? 'today' : x >= start - day ? 'yesterday' : x >= start - 6 * day ? 'week' : 'older';
 }
 $('#sessions').addEventListener('click', async e => {
-  if (e.target.closest('[data-library]')) { openLibrary(); return }
+  if (e.target.closest('[data-library]')) { openLibrary('page'); return }
   const row = e.target.closest('.sess'); if (!row) return;
   const id = row.dataset.id;
   if (e.target.closest('.del')) {
@@ -2373,9 +2378,13 @@ $('#thread').addEventListener('click', e => {
 
 /* ---------- navigation ---------- */
 /* ---------- Library (map R4): every search, found by the words of its title or questions ---------- */
-let libList = [], libArmed = null, libSeq = 0, libTimer = null;
-function openLibrary() {
-  setView('library'); $('#crumb').textContent = t('library');
+let libList = [], libArmed = null, libSeq = 0, libTimer = null, libOrigin = 'page';
+// origin 'page': the Library; 'api': the searches a program asked for (map §4, item 00)
+function openLibrary(origin) {
+  const o = origin === 'api' ? 'api' : 'page', title = o === 'api' ? 'api_page' : 'library';
+  if (o !== libOrigin) { libOrigin = o; libList = []; $('#libFind').value = ''; $('#libList').innerHTML = '' }
+  setView('library'); $('#crumb').textContent = t(title);
+  $('#libTitle').dataset.t = title; $('#libTitle').textContent = t(title); $('#libNote').hidden = o !== 'api';
   $('#libFind').placeholder = t('lib_find');
   loadLibrary();
   if (matchMedia('(hover:hover)').matches) setTimeout(() => $('#libFind').focus(), 50);
@@ -2383,7 +2392,7 @@ function openLibrary() {
 async function loadLibrary() {
   const seq = ++libSeq, q = $('#libFind').value.trim();
   try {
-    const r = await fetch('/api/sessions?all=1' + (q ? '&q=' + encodeURIComponent(q) : ''));
+    const r = await fetch('/api/sessions?all=1&origin=' + libOrigin + (q ? '&q=' + encodeURIComponent(q) : ''));
     if (!r.ok || seq !== libSeq) return;
     libList = await r.json() || [];
   } catch { return }
@@ -2404,7 +2413,7 @@ function renderLibrary() {
     const m = month.format(d), g = g0 === 'older' ? m.charAt(0).toUpperCase() + m.slice(1) : t(g0);
     if (g !== last) { html += `<div class="lib-group">${esc(g)}</div>`; last = g }
     const when = g0 === 'today' || g0 === 'yesterday' ? hour.format(d) : (d.getFullYear() === thisYear ? date : dateY).format(d);
-    html += `<div class="lib-row" data-id="${esc(s.id)}"><a href="?session=${esc(s.id)}" title="${esc(s.title)}">${esc(s.title || t('new_search'))}</a>${apiTag(s)}${s.live ? `<span class="run-dot" title="${esc(t('running'))}"></span>` : ''}<time datetime="${esc(d.toISOString())}">${esc(when)}</time><button class="del${libArmed === s.id ? ' armed' : ''}" title="${esc(t('confirm_delete'))}">${ICON.trash}</button></div>`;
+    html += `<div class="lib-row" data-id="${esc(s.id)}"><a href="?session=${esc(s.id)}" title="${esc(s.title)}">${esc(s.title || t('new_search'))}</a>${s.live ? `<span class="run-dot" title="${esc(t('running'))}"></span>` : ''}<time datetime="${esc(d.toISOString())}">${esc(when)}</time><button class="del${libArmed === s.id ? ' armed' : ''}" title="${esc(t('confirm_delete'))}">${ICON.trash}</button></div>`;
   });
   el.innerHTML = html;
 }
@@ -2424,7 +2433,8 @@ $('#libList').addEventListener('click', async e => {
   }
   e.preventDefault(); openSession(id);
 });
-$('#navLibrary').onclick = openLibrary;
+$('#navLibrary').onclick = () => openLibrary('page');
+$('#navApi').onclick = () => openLibrary('api');
 
 function showHome() {
   openSeq++; leaveRun();
