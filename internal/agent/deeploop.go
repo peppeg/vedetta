@@ -107,6 +107,7 @@ type loopPage struct {
 	Partial bool
 	ReadOn  time.Time    // when the page was read, if it comes from Vedetta's memory (read more than loopMemoryAge ago); zero otherwise
 	Dates   reader.Dates // the dates the page declares (loopdates.go)
+	Fetched time.Time    // when its text was fetched, from the memory too (PageRead.ReadAt)
 }
 
 // loopCall is one tool call, for the session record and the steps shown.
@@ -156,6 +157,11 @@ type LoopStats struct {
 	NumbersMissing []NumberMiss `json:"numbers_missing,omitempty"`
 	// Names born in the rewrite and found in nothing the model saw (loopnames.go).
 	RewriteNames []NameMiss `json:"rewrite_names,omitempty"`
+	// «Pages read» as data (loopsaved.go), the pages taken out because they did not
+	// fit, and the pages that did not open: the API gives them (map §4, item 00, D6).
+	Pages           []PageRead       `json:"pages,omitempty"`
+	RemovedPages    []PageRead       `json:"removed_pages,omitempty"`
+	UnreadablePages []PageUnreadable `json:"unreadable_pages,omitempty"`
 	// The sentinel's turn (loopreview.go): the draft and what was sent back.
 	Reviewed    bool         `json:"reviewed,omitempty"`
 	ReviewItems []ReviewItem `json:"review_items,omitempty"`
@@ -841,6 +847,7 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 	}
 
 	_ = l.emit(Event{Type: EventSources, Data: BuildSourcesPayload(providerName(sp), e.ReaderProviderName(), l.sources, l.stats.SearchFallback)})
+	l.stats.Pages, l.stats.RemovedPages = l.pagesRead()
 	stats := l.stats
 	answerMeta = &AnswerMeta{
 		Version:             answerMetaVersion,
@@ -858,6 +865,8 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 		Cache:               cacheStats,
 		Loop:                &stats,
 		Anchors:             anchors,
+		Language:            params.AnswerLanguage,
+		Model:               client.Model(),
 	}
 	pagesRead := make([]string, len(l.pageOrder))
 	for i, k := range l.pageOrder {
@@ -1404,13 +1413,17 @@ func (l *deepLoop) read(ctx context.Context, c *loopCall) string {
 		l.stats.Unreadable++
 		c.Result = "unreadable"
 		l.unreadable[norm] = fmt.Sprintf("%s: %s", status, detail)
+		l.stats.UnreadablePages = append(l.stats.UnreadablePages, PageUnreadable{URL: c.URL, Reason: shortReason(l.unreadable[norm])})
 		return fmt.Sprintf("This page could not be read (%s: %s). Try another source.", status, detail)
 	}
 	title := oneLine(doc.Title)
 	if title == "" {
 		title = c.URL
 	}
-	page := &loopPage{URL: c.URL, Title: title, Text: doc.Content, Dates: doc.Dates()}
+	page := &loopPage{URL: c.URL, Title: title, Text: doc.Content, Dates: doc.Dates(), Fetched: doc.ExtractedAt}
+	if page.Fetched.IsZero() {
+		page.Fetched = time.Now()
+	}
 	head := ""
 	// A PDF the reader could not finish says so, as a page cut below does
 	// (Piano dopo audit 1.5 / R9).

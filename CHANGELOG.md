@@ -2,6 +2,12 @@
 
 ## Not released yet
 
+- **API for other programs** (`/api/v1/research`, [guide](guide/api.md)): a program starts a
+  research, goes away and comes back for the answer, with the notes apart and Vedetta's checks
+  as data: the pages read with their dates, the pages that did not open, the state of each
+  link, the numbers and names not found. The API's researches run one at a time (up to 10
+  wait), while those of the page never wait. If the model does not answer, the program knows at
+  once. They are in the Library, marked "API".
 - **Names sent back:** when a page the model read writes a name almost the same ("Besidotech",
   where the decree read writes BESIDETECH), the model is shown that spelling with the name, so
   it can correct a misspelling. Translations stay as they are.

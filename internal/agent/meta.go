@@ -53,6 +53,10 @@ type AnswerMeta struct {
 	// v7: for each sentence linking a page read (or a link Vedetta opened), the passage
 	// of that page closest to it (loopanchors.go); the judge reads it.
 	Anchors []CitationAnchor `json:"anchors,omitempty"`
+	// The language of the answer and the model that wrote it (map §4, item 00):
+	// absent in older answers.
+	Language string `json:"language,omitempty"`
+	Model    string `json:"model,omitempty"`
 }
 
 // marshalAnswerMeta encodes meta for storage; a nil meta yields nil (stored as "{}").

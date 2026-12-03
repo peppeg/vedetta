@@ -35,6 +35,7 @@ type Handlers struct {
 	svcAt     time.Time
 
 	runs *runRegistry
+	api  apiQueue // /api/v1's researches, one at a time (apiv1.go)
 
 	logins  loginLimiter // failed access codes (map R6)
 	checked codeCache    // codes already checked against a saved hash (map R6b)

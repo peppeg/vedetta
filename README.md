@@ -160,6 +160,7 @@ Vedetta, if you already have the services, or Vedetta with SearXNG and Jina Read
 | [Measurements](guide/measurements.md) | the last tests, their errors, what we did not measure |
 | [Your data](guide/your-data.md) | what Vedetta keeps, and how to delete it |
 | [Security](guide/security.md) | who can reach Vedetta, and what it protects from |
+| [API](guide/api.md) | how other programs start a research and read the result |
 | [Development](guide/development.md) | building, testing, where things are |
 
 ## What we would like to do next
@@ -171,7 +172,6 @@ No dates, and the order can change:
 - pages that stay as long as the conversation they were read in;
 - a private search, that leaves nothing behind;
 - profiles, for several people with separate searches;
-- a documented API, so that other programs can use Vedetta (the base is already there);
 - exporting the answer to a document;
 - a proper academic search.
 

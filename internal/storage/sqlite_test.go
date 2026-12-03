@@ -677,3 +677,35 @@ func TestStorage_DeleteAllSessions(t *testing.T) {
 		}
 	}
 }
+
+// A session started through /api/v1 keeps its origin, in the list and in the
+// search of the Library too; the others have none.
+func TestStorage_Origin(t *testing.T) {
+	s, err := NewStorage(filepath.Join(t.TempDir(), "origin.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	api, err := s.CreateSessionFrom("domanda dal Cartografo", "deep", OriginAPI)
+	if err != nil || api.Origin != OriginAPI {
+		t.Fatalf("%+v %v", api, err)
+	}
+	page, _ := s.CreateSession("domanda dalla pagina", "deep")
+	if d, _ := s.GetSession(api.ID); d == nil || d.Origin != OriginAPI {
+		t.Fatalf("GetSession: %+v", d)
+	}
+	if d, _ := s.GetSession(page.ID); d == nil || d.Origin != "" {
+		t.Fatalf("GetSession page: %+v", d)
+	}
+	for _, q := range []SessionQuery{{}, {Match: "domanda"}} {
+		list, err := s.FindSessions(q)
+		if err != nil || len(list) != 2 {
+			t.Fatalf("%+v: %+v %v", q, list, err)
+		}
+		for _, sm := range list {
+			if want := map[string]string{api.ID: OriginAPI, page.ID: ""}[sm.ID]; sm.Origin != want {
+				t.Errorf("%+v: %s origin %q", q, sm.Title, sm.Origin)
+			}
+		}
+	}
+}

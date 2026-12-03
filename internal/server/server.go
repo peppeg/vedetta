@@ -52,6 +52,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/logout", s.handlers.Logout)
 	mux.HandleFunc("/api/setup/discover", s.handlers.Discover) // map R8
 
+	// For programs (map §4, item 00; guide/api.md): these addresses stay as they are within v1.
+	mux.HandleFunc("/api/v1/research", s.handlers.APIResearch)
+	mux.HandleFunc("/api/v1/research/", s.handlers.APIResearchItem)
+
 	// Embedded Web UI
 	webFS, err := web.GetFileSystem()
 	if err != nil {

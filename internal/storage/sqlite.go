@@ -16,12 +16,17 @@ import (
 )
 
 type SessionSummary struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	Mode      string    `json:"mode"`
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Mode  string `json:"mode"`
+	// Origin says who asked: "" the page, OriginAPI a program through /api/v1 (map §4, item 00).
+	Origin    string    `json:"origin,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
+
+// OriginAPI marks a session started through /api/v1: the Library shows it.
+const OriginAPI = "api"
 
 type TurnMessage struct {
 	ID         string          `json:"id"`
@@ -155,6 +160,9 @@ func (s *Storage) initSchema() error {
 	if err := s.ensureColumn("messages", "question_map_json", "TEXT NOT NULL DEFAULT '{}'"); err != nil {
 		return err
 	}
+	if err := s.ensureColumn("sessions", "origin", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 
 	return nil
 }
@@ -196,6 +204,11 @@ func (s *Storage) ensureColumn(table, column, definition string) error {
 }
 
 func (s *Storage) CreateSession(title, mode string) (*SessionSummary, error) {
+	return s.CreateSessionFrom(title, mode, "")
+}
+
+// CreateSessionFrom is CreateSession for a session started by origin (OriginAPI).
+func (s *Storage) CreateSessionFrom(title, mode, origin string) (*SessionSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -216,8 +229,8 @@ func (s *Storage) CreateSession(title, mode string) (*SessionSummary, error) {
 	}
 
 	_, err := s.db.Exec(
-		"INSERT INTO sessions (id, title, mode, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-		id, title, mode, now, now,
+		"INSERT INTO sessions (id, title, mode, origin, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+		id, title, mode, origin, now, now,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create session error: %w", err)
@@ -227,6 +240,7 @@ func (s *Storage) CreateSession(title, mode string) (*SessionSummary, error) {
 		ID:        id,
 		Title:     title,
 		Mode:      mode,
+		Origin:    origin,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}, nil
@@ -263,9 +277,9 @@ func (s *Storage) FindSessions(q SessionQuery) ([]SessionSummary, error) {
 	defer s.mu.RUnlock()
 
 	words := strings.Fields(foldText(q.Match))
-	query := "SELECT id, title, mode, created_at, updated_at, '' FROM sessions ORDER BY updated_at DESC"
+	query := "SELECT id, title, mode, origin, created_at, updated_at, '' FROM sessions ORDER BY updated_at DESC"
 	if len(words) > 0 {
-		query = `SELECT s.id, s.title, s.mode, s.created_at, s.updated_at, COALESCE(GROUP_CONCAT(m.query, ' '), '')
+		query = `SELECT s.id, s.title, s.mode, s.origin, s.created_at, s.updated_at, COALESCE(GROUP_CONCAT(m.query, ' '), '')
 			FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
 			GROUP BY s.id ORDER BY s.updated_at DESC`
 	}
@@ -279,7 +293,7 @@ func (s *Storage) FindSessions(q SessionQuery) ([]SessionSummary, error) {
 	for rows.Next() {
 		var sm SessionSummary
 		var questions string
-		if err := rows.Scan(&sm.ID, &sm.Title, &sm.Mode, &sm.CreatedAt, &sm.UpdatedAt, &questions); err != nil {
+		if err := rows.Scan(&sm.ID, &sm.Title, &sm.Mode, &sm.Origin, &sm.CreatedAt, &sm.UpdatedAt, &questions); err != nil {
 			return nil, err
 		}
 		if !q.Since.IsZero() && sm.UpdatedAt.Before(q.Since) {
@@ -336,9 +350,9 @@ func (s *Storage) GetSession(id string) (*SessionDetail, error) {
 
 	var sm SessionSummary
 	err := s.db.QueryRow(
-		"SELECT id, title, mode, created_at, updated_at FROM sessions WHERE id = ?",
+		"SELECT id, title, mode, origin, created_at, updated_at FROM sessions WHERE id = ?",
 		id,
-	).Scan(&sm.ID, &sm.Title, &sm.Mode, &sm.CreatedAt, &sm.UpdatedAt)
+	).Scan(&sm.ID, &sm.Title, &sm.Mode, &sm.Origin, &sm.CreatedAt, &sm.UpdatedAt)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil

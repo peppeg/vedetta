@@ -191,6 +191,15 @@ func publicPath(p string) bool {
 	return !strings.HasPrefix(p, "/api/") || p == "/api/health" || p == "/api/auth" || p == "/api/login" || p == "/api/logout"
 }
 
+// guardError refuses a request; /api/v1 has its own shape of error, with a code.
+func guardError(w http.ResponseWriter, r *http.Request, status int, code, msg string) {
+	if strings.HasPrefix(r.URL.Path, "/api/v1/") {
+		writeAPIError(w, status, code, msg)
+		return
+	}
+	writeJSONError(w, status, msg)
+}
+
 // guard wraps every request: host, other sites, body size, access code.
 func (s *Server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -229,7 +238,7 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		// A request that changes something (a search, a delete, a save) comes only
 		// from Vedetta's own page, a listed site, or outside a browser.
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && !listed && !sameOrigin(r) {
-			writeJSONError(w, http.StatusForbidden, notOwnPage)
+			guardError(w, r, http.StatusForbidden, "other_site", notOwnPage)
 			return
 		}
 		if r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -238,11 +247,11 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		if !publicPath(r.URL.Path) {
 			ok, blocked := s.handlers.accessCheck(r)
 			if blocked {
-				writeJSONError(w, http.StatusTooManyRequests, tooManyCodes)
+				guardError(w, r, http.StatusTooManyRequests, "too_many_codes", tooManyCodes)
 				return
 			}
 			if !ok {
-				writeJSONError(w, http.StatusUnauthorized, "access code required")
+				guardError(w, r, http.StatusUnauthorized, "access_code_required", "access code required")
 				return
 			}
 		}

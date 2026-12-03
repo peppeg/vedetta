@@ -33,6 +33,57 @@ type searchRun struct {
 	frames   [][]byte
 	finished bool
 	changed  chan struct{}
+	progress runProgress // read by /api/v1 (apiv1.go)
+	failure  string      // the first error the search gave
+}
+
+// runProgress is where a search is, from its events: the phase and the counts.
+// No percentage: how much is left is decided by the model as it works.
+type runProgress struct {
+	Phase    string `json:"phase"` // starting, searching, reading, writing, checking
+	Searches int    `json:"searches"`
+	Reads    int    `json:"reads"` // pages asked for; some may not open
+}
+
+// note keeps the progress and the first error from an event.
+func (run *searchRun) note(ev agent.Event) {
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	switch ev.Type {
+	case agent.EventStep:
+		data, _ := ev.Data.(map[string]string)
+		switch data["step"] {
+		case "planning":
+			run.progress.Phase = "starting"
+		case "searching":
+			run.progress.Phase = "searching"
+			run.progress.Searches++
+		case "reading":
+			run.progress.Phase = "reading"
+			run.progress.Reads++
+		case "synthesizing", "wrap_up":
+			run.progress.Phase = "writing"
+		case "deep_critic":
+			run.progress.Phase = "checking"
+		}
+	case agent.EventToken:
+		run.progress.Phase = "writing"
+	case agent.EventError:
+		if data, ok := ev.Data.(map[string]string); ok && run.failure == "" {
+			run.failure = data["error"]
+		}
+	}
+}
+
+// state is the progress, the first error, and whether the search is over.
+func (run *searchRun) state() (runProgress, string, bool) {
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	p := run.progress
+	if p.Phase == "" {
+		p.Phase = "starting"
+	}
+	return p, run.failure, run.finished
 }
 
 func (run *searchRun) add(frame []byte) {
@@ -120,6 +171,7 @@ func (reg *runRegistry) start(query, sessionID string, timeout time.Duration, ex
 				reg.bind(data["session_id"], run)
 			}
 		}
+		run.note(ev)
 		run.add(frame)
 		return nil
 	}

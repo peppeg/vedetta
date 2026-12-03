@@ -111,6 +111,7 @@ svg{display:block}
 .lib-row a{flex:1;min-width:0;padding:11px 2px;text-decoration:none;color:var(--text-2);font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lib-row a:hover{color:var(--text)}
 .lib-row time{font-size:12px;color:var(--faint);white-space:nowrap;flex:none}
+.api-tag{font-size:11px;line-height:16px;color:var(--faint);border:1px solid var(--line);border-radius:4px;padding:0 5px;flex:none;margin-right:6px;white-space:nowrap}
 .lib-row .del{width:28px;height:28px;border-radius:6px;display:grid;place-items:center;color:var(--faint);flex:none}
 .lib-row .del:hover{color:var(--bad)}
 .lib-row .del.armed{color:var(--bad);background:color-mix(in srgb,var(--bad) 14%,transparent)}
@@ -881,6 +882,7 @@ const T = {
     no_answer: 'Nessuna risposta: il modello non ha prodotto testo.', http_error: 'Vedetta non risponde', busy: 'Una ricerca è già in corso.',
     empty_session: 'Questa ricerca non ha risposte salvate.', retry: 'Riprova', stop: 'Ferma la ricerca', running: 'Ricerca in corso', stopped_empty: 'Ricerca interrotta prima della risposta.',
     sent_back: 'frasi rimandate al modello per la verifica', tag_read: 'letta', tag_cited: 'citata',
+    api_mark: 'da API', api_tip: 'Chiesta da un programma attraverso l’API',
     lib_find: 'Cerca nel titolo e nelle domande', lib_count: n => n === 1 ? '1 ricerca' : `${n} ricerche`, lib_found: n => n === 1 ? '1 ricerca trovata' : `${n} ricerche trovate`, lib_none: 'Nessuna ricerca trovata.',
     side_more: 'Tutte le ricerche, nella Libreria', side_none_recent: 'Nessuna ricerca negli ultimi 7 giorni.',
     reopen_partial: 'Risposta parziale: la ricerca si è fermata prima della fine.', reopen_fallback: 'Il servizio di ricerca scelto ha avuto problemi: alcune ricerche sono passate a quello di riserva.',
@@ -992,6 +994,7 @@ const T = {
     no_answer: 'No answer: the model produced no text.', http_error: 'Vedetta is not responding', busy: 'A search is already running.',
     empty_session: 'This search has no saved answers.', retry: 'Retry', stop: 'Stop the research', running: 'Research running', stopped_empty: 'Research interrupted before the answer.',
     sent_back: 'sentences sent back to the model for checking', tag_read: 'read', tag_cited: 'cited',
+    api_mark: 'API', api_tip: 'Asked by a program through the API',
     lib_find: 'Search titles and questions', lib_count: n => n === 1 ? '1 search' : `${n} searches`, lib_found: n => n === 1 ? '1 search found' : `${n} searches found`, lib_none: 'No search found.',
     side_more: 'All searches, in the Library', side_none_recent: 'No searches in the last 7 days.',
     reopen_partial: 'Partial answer: the research stopped before the end.', reopen_fallback: 'The chosen search service had problems: some searches went to the backup one.',
@@ -2242,10 +2245,12 @@ function renderSessions() {
   recent.forEach(s => {
     const g = dayGroup(s.updated_at || s.created_at);
     if (g !== last) { html += `<div class="sess-group">${esc(t(g))}</div>`; last = g }
-    html += `<div class="sess ${s.id === sessionId ? 'on' : ''}" data-id="${esc(s.id)}"><a href="?session=${esc(s.id)}" title="${esc(s.title)}">${esc(s.title || t('new_search'))}</a>${s.live ? `<span class="run-dot" title="${esc(t('running'))}"></span>` : ''}<button class="del${armed === s.id ? ' armed' : ''}" title="${esc(t('confirm_delete'))}">${ICON.trash}</button></div>`;
+    html += `<div class="sess ${s.id === sessionId ? 'on' : ''}" data-id="${esc(s.id)}"><a href="?session=${esc(s.id)}" title="${esc(s.title)}">${esc(s.title || t('new_search'))}</a>${apiTag(s)}${s.live ? `<span class="run-dot" title="${esc(t('running'))}"></span>` : ''}<button class="del${armed === s.id ? ' armed' : ''}" title="${esc(t('confirm_delete'))}">${ICON.trash}</button></div>`;
   });
   el.innerHTML = html + more;
 }
+// a search a program asked through /api/v1 (map §4, item 00)
+function apiTag(s) { return s.origin === 'api' ? `<span class="api-tag" title="${esc(t('api_tip'))}">${esc(t('api_mark'))}</span>` : '' }
 // today, yesterday, the last 7 days, older
 function dayGroup(ts) {
   const day = 864e5, now = new Date(), start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -2399,7 +2404,7 @@ function renderLibrary() {
     const m = month.format(d), g = g0 === 'older' ? m.charAt(0).toUpperCase() + m.slice(1) : t(g0);
     if (g !== last) { html += `<div class="lib-group">${esc(g)}</div>`; last = g }
     const when = g0 === 'today' || g0 === 'yesterday' ? hour.format(d) : (d.getFullYear() === thisYear ? date : dateY).format(d);
-    html += `<div class="lib-row" data-id="${esc(s.id)}"><a href="?session=${esc(s.id)}" title="${esc(s.title)}">${esc(s.title || t('new_search'))}</a>${s.live ? `<span class="run-dot" title="${esc(t('running'))}"></span>` : ''}<time datetime="${esc(d.toISOString())}">${esc(when)}</time><button class="del${libArmed === s.id ? ' armed' : ''}" title="${esc(t('confirm_delete'))}">${ICON.trash}</button></div>`;
+    html += `<div class="lib-row" data-id="${esc(s.id)}"><a href="?session=${esc(s.id)}" title="${esc(s.title)}">${esc(s.title || t('new_search'))}</a>${apiTag(s)}${s.live ? `<span class="run-dot" title="${esc(t('running'))}"></span>` : ''}<time datetime="${esc(d.toISOString())}">${esc(when)}</time><button class="del${libArmed === s.id ? ' armed' : ''}" title="${esc(t('confirm_delete'))}">${ICON.trash}</button></div>`;
   });
   el.innerHTML = html;
 }

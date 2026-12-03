@@ -1,0 +1,128 @@
+package agent
+
+import (
+	"strings"
+	"time"
+)
+
+// What a research saves as data besides its text, for the programs that read it
+// through /api/v1 (map §4, item 00, decision D6). Until 3/12/2026 «Pages read» was
+// only text in the notes.
+
+// PageRead is a page of «Pages read».
+type PageRead struct {
+	N     int    `json:"n,omitempty"` // its number in «Pages read»; 0 for a page taken out
+	URL   string `json:"url"`
+	Title string `json:"title"`
+	// The dates the page declares (loopdates.go), as a calendar day: 2006-01-02.
+	Published string `json:"published,omitempty"`
+	Modified  string `json:"modified,omitempty"`
+	FileDate  bool   `json:"file_date,omitempty"` // the dates are a PDF file's, not always the document's
+	Partial   bool   `json:"partial,omitempty"`   // the model got only a part of it
+	// When its text was fetched (RFC 3339). FromMemory: from Vedetta's memory, read
+	// more than loopMemoryAge before the research, and the model was told so.
+	ReadAt     string `json:"read_at,omitempty"`
+	FromMemory bool   `json:"from_memory,omitempty"`
+}
+
+// PageUnreadable is a page the model asked to read that did not open.
+type PageUnreadable struct {
+	URL    string `json:"url"`
+	Reason string `json:"reason"`
+}
+
+// pagesRead is «Pages read» as data, in its order, and the pages taken out.
+func (l *deepLoop) pagesRead() (read, removed []PageRead) {
+	for i, k := range l.pageOrder {
+		p := pageReadOf(l.pages[k])
+		p.N = i + 1
+		read = append(read, p)
+	}
+	for _, p := range l.removed {
+		removed = append(removed, pageReadOf(p))
+	}
+	return read, removed
+}
+
+func pageReadOf(p *loopPage) PageRead {
+	out := PageRead{URL: p.URL, Title: p.Title, Partial: p.Partial, FileDate: p.Dates.File, FromMemory: !p.ReadOn.IsZero()}
+	if !p.Dates.Published.IsZero() {
+		out.Published = p.Dates.Published.Format(time.DateOnly)
+	}
+	if !p.Dates.Modified.IsZero() {
+		out.Modified = p.Dates.Modified.Format(time.DateOnly)
+	}
+	if !p.Fetched.IsZero() {
+		out.ReadAt = p.Fetched.Local().Format(time.RFC3339)
+	}
+	return out
+}
+
+// shortReason keeps the reason a page did not open to one short line: an error
+// may carry a whole body.
+func shortReason(s string) string {
+	s = oneLine(s)
+	if r := []rune(s); len(r) > 200 {
+		s = string(r[:200]) + "…"
+	}
+	return s
+}
+
+// SplitNotes separates a saved answer into what the model wrote and the notes Go
+// appended after it (method, limits, provenance, «Pages read»).
+func SplitNotes(content string) (answer, notes string) {
+	i := strings.Index(content, NotesMarker)
+	if i < 0 {
+		return strings.TrimSpace(content), ""
+	}
+	return strings.TrimSpace(content[:i]), strings.TrimSpace(content[i+len(NotesMarker):])
+}
+
+// ResearchLink is a link of an answer and what it is (LinkRead, or a state of
+// LoopStats.LinkStates).
+type ResearchLink struct {
+	URL   string `json:"url"`
+	State string `json:"state"`
+}
+
+// LinkRead: the model read the page in this research.
+const LinkRead = "read"
+
+// ResearchLinks lists the links of answer, each once, in their order: read when the
+// model read the page in this research (or read it and it was taken out), else
+// the state the link check gave it, else unread. ok is false for an answer saved
+// before the pages were saved as data: then nothing can be said.
+func ResearchLinks(answer string, loop *LoopStats) (links []ResearchLink, ok bool) {
+	if loop == nil || (loop.Pages == nil && loop.RemovedPages == nil && loop.PagesRead > 0) {
+		return nil, false
+	}
+	read := map[string]bool{}
+	for _, p := range loop.Pages {
+		read[normalizeLinkURL(p.URL)] = true
+	}
+	for _, p := range loop.RemovedPages {
+		read[normalizeLinkURL(p.URL)] = true
+	}
+	seen := map[string]bool{}
+	links = []ResearchLink{}
+	for _, m := range answerLinkRe.FindAllStringSubmatch(answer, -1) {
+		u := m[1]
+		if u == "" {
+			u = m[2]
+		}
+		k := normalizeLinkURL(u)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		state := linkUnread
+		switch {
+		case read[k]:
+			state = LinkRead
+		case loop.LinkStates[u] != "":
+			state = loop.LinkStates[u]
+		}
+		links = append(links, ResearchLink{URL: u, State: state})
+	}
+	return links, true
+}
