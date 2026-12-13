@@ -80,7 +80,8 @@ type apiQueue struct {
 	jobs    map[string]*apiJob // by request_id: every request known, until apiJobKeep after its end
 	seq     uint64
 
-	afterRead func() // tests only: between apiGet's read of the archive and its read of the queue
+	afterRead  func() // tests only: between apiGet's read of the archive and its read of the queue
+	afterCheck func() // tests only: between the intake's last look at the conversation and the queue
 }
 
 type apiError struct {
@@ -160,6 +161,25 @@ func (h *Handlers) APIResearch(w http.ResponseWriter, r *http.Request) {
 	if err := h.probeModel(r.Context()); err != nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "model_unreachable", "the model does not answer: "+err.Error())
 		return
+	}
+
+	// From here to the queue no deletion runs; one that ran during the check of
+	// the model may have taken the conversation away: looked at again.
+	h.deleting.RLock()
+	defer h.deleting.RUnlock()
+	if req.FollowUpOf != "" {
+		detail, err := store.GetSession(req.FollowUpOf)
+		if err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "storage_error", err.Error())
+			return
+		}
+		if detail == nil {
+			writeAPIError(w, http.StatusNotFound, "not_found", "no research with the id of follow_up_of")
+			return
+		}
+	}
+	if h.api.afterCheck != nil {
+		h.api.afterCheck()
 	}
 
 	q := &h.api
@@ -918,6 +938,8 @@ func (h *Handlers) apiDelete(w http.ResponseWriter, id string) {
 		writeAPIError(w, http.StatusNotFound, "not_found", "no research with this id")
 		return
 	}
+	h.deleting.Lock()
+	defer h.deleting.Unlock()
 	h.forgetJobs(id)
 	h.runs.cancelSession(id, 10*time.Second)
 	if err := store.DeleteSession(id); err != nil {

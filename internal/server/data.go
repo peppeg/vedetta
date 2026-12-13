@@ -58,6 +58,8 @@ func (h *Handlers) DataClearSearches(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusConflict, "no database")
 		return
 	}
+	h.deleting.Lock()
+	defer h.deleting.Unlock()
 	h.forgetJobs("") // the API's queue and the answers it keeps go too (spec 0.4.4, A1)
 	h.runs.cancelAll(10 * time.Second)
 	n, err := s.DeleteAllSessions()

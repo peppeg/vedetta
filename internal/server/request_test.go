@@ -456,3 +456,195 @@ func TestAPIv1_ReadDuringTheEnd(t *testing.T) {
 		}
 	})
 }
+
+// probeGate is a model whose list of models, the check a POST makes before it
+// accepts a question, waits while the gate is armed: the POST stops there.
+type probeGate struct {
+	*echoModel
+	mu      sync.Mutex
+	armed   chan struct{} // closed to let the waiting check go on
+	probing chan struct{} // closed when a check is waiting
+}
+
+func newProbeGate(t *testing.T) *probeGate {
+	t.Helper()
+	g := &probeGate{echoModel: newEchoModel(t)}
+	inner := g.srv.Config.Handler
+	g.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/models") {
+			g.mu.Lock()
+			armed, probing := g.armed, g.probing
+			g.armed, g.probing = nil, nil
+			g.mu.Unlock()
+			if armed != nil {
+				close(probing)
+				<-armed
+			}
+		}
+		inner.ServeHTTP(w, r)
+	})
+	return g
+}
+
+// arm makes the next check wait; it returns when that check is waiting, and the
+// function that lets it go on.
+func (g *probeGate) arm() (waiting <-chan struct{}, letGo func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.armed, g.probing = make(chan struct{}), make(chan struct{})
+	armed := g.armed
+	return g.probing, func() { close(armed) }
+}
+
+// deleteWay deletes conversation id as the API, the page or Settings → Data do.
+func deleteWay(t *testing.T, h *Handlers, way, id string) {
+	t.Helper()
+	if rec := deleteRec(h, way, id); rec.Code != http.StatusOK {
+		t.Fatalf("delete (%s): %d %s", way, rec.Code, rec.Body.String())
+	}
+}
+
+func deleteRec(h *Handlers, way, id string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	switch way {
+	case "api":
+		rec = apiDo(h, http.MethodDelete, "/api/v1/research/"+id, "")
+	case "page":
+		h.SessionItem(rec, httptest.NewRequest(http.MethodDelete, "/api/sessions/"+id, nil))
+	case "clear":
+		h.DataClearSearches(rec, httptest.NewRequest(http.MethodPost, "/api/data/clear-searches", nil))
+	}
+	return rec
+}
+
+// keptFor lists the requests the API keeps of conversation id.
+func keptFor(h *Handlers, id string) []string {
+	h.api.mu.Lock()
+	defer h.api.mu.Unlock()
+	var out []string
+	for _, j := range append(append([]*apiJob(nil), h.api.waiting...), mapValues(h.api.jobs)...) {
+		if j.id == id {
+			out = append(out, j.requestID)
+		}
+	}
+	return out
+}
+
+// Astra's review of 0.4.4, R06: a deletion that ends while a follow-up is being
+// accepted leaves no request of the deleted conversation. The follow-up checked
+// that the conversation was there, then waits for the model check; the deletion
+// ends meanwhile, three ways; the follow-up is refused, and nothing runs.
+func TestAPIv1_DeleteDuringAFollowUp(t *testing.T) {
+	for _, way := range []string{"api", "page", "clear"} {
+		t.Run(way, func(t *testing.T) {
+			g := newProbeGate(t)
+			h, store := apiHandlersOn(t, g.srv.URL, filepath.Join(t.TempDir(), "api.db"))
+			x := apiStart(t, h, `{"question":"Q: alpha"}`)
+			waitRequest(t, h, x.ID, x.RequestID, "done")
+
+			waiting, letGo := g.arm()
+			answer := make(chan *httptest.ResponseRecorder)
+			go func() {
+				answer <- apiDo(h, http.MethodPost, "/api/v1/research", fmt.Sprintf(`{"question":"Q: gamma","follow_up_of":%q}`, x.ID))
+			}()
+			<-waiting
+			deleteWay(t, h, way, x.ID)
+			letGo()
+			rec := <-answer
+
+			if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `"not_found"`) {
+				t.Errorf("the follow-up of a deleted conversation: %d %s", rec.Code, rec.Body.String())
+			}
+			if kept := keptFor(h, x.ID); len(kept) != 0 {
+				t.Errorf("the API keeps %v of the deleted conversation", kept)
+			}
+			h.runs.cancelAll(5 * time.Second)
+			if g.asked("gamma") != 0 {
+				t.Error("the follow-up of the deleted conversation ran")
+			}
+			if detail, _ := store.GetSession(x.ID); detail != nil {
+				t.Errorf("the conversation is there again, with %d rows", len(detail.Messages))
+			}
+		})
+	}
+}
+
+// The same for a new conversation while Settings → Data deletes them all: a new
+// question accepted during the deletion is not deleted with the others, nor left
+// with a request whose conversation is gone. The deletion is held while it waits
+// for a search to stop.
+func TestAPIv1_NewQuestionDuringClear(t *testing.T) {
+	m := newEchoModel(t)
+	h, store := apiHandlersOn(t, m.srv.URL, filepath.Join(t.TempDir(), "api.db"))
+	other, _ := store.CreateSession("asked on the page", "deep")
+	stopping, letStop := make(chan struct{}), make(chan struct{})
+	run := h.runs.start("asked on the page", other.ID, time.Minute, func(ctx context.Context, emit agent.Emitter) error {
+		<-ctx.Done()
+		close(stopping)
+		<-letStop
+		return ctx.Err()
+	})
+	if run == nil {
+		t.Fatal("the search did not start")
+	}
+	cleared := make(chan struct{})
+	go func() {
+		defer close(cleared)
+		deleteWay(t, h, "clear", "")
+	}()
+	<-stopping // the deletion waits for the search to stop
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answer <- apiDo(h, http.MethodPost, "/api/v1/research", `{"question":"Q: delta"}`) }()
+	var rec *httptest.ResponseRecorder
+	select {
+	case rec = <-answer: // accepted during the deletion (what must not be)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(letStop)
+	<-cleared
+	if rec == nil {
+		rec = <-answer
+	}
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("the new question: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp apiStartResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	if detail, _ := store.GetSession(resp.ID); detail == nil {
+		t.Errorf("the new question's conversation was deleted with the others; the API keeps %v of it", keptFor(h, resp.ID))
+	}
+}
+
+// And a deletion that starts just after the follow-up looked at the conversation
+// for the last time: it waits for the request to be in the queue, then forgets
+// it and stops it. Nothing of the conversation is left.
+func TestAPIv1_DeleteJustAfterTheCheck(t *testing.T) {
+	for _, way := range []string{"api", "page", "clear"} {
+		t.Run(way, func(t *testing.T) {
+			m := newEchoModel(t)
+			h, store := apiHandlersOn(t, m.srv.URL, filepath.Join(t.TempDir(), "api.db"))
+			x := apiStart(t, h, `{"question":"Q: alpha"}`)
+			waitRequest(t, h, x.ID, x.RequestID, "done")
+
+			deleted := make(chan int, 1)
+			h.api.afterCheck = func() {
+				h.api.afterCheck = nil
+				go func() { deleted <- deleteRec(h, way, x.ID).Code }()
+				time.Sleep(200 * time.Millisecond) // a deletion that could run, would end here
+			}
+			followUp(t, h, x.ID, "Q: gamma hold")
+			if code := <-deleted; code != http.StatusOK {
+				t.Fatalf("delete: %d", code)
+			}
+			if kept := keptFor(h, x.ID); len(kept) != 0 {
+				t.Errorf("the API keeps %v of the deleted conversation", kept)
+			}
+			if run := h.runs.get(x.ID); run != nil && !run.isFinished() {
+				t.Error("a search of the deleted conversation is still running")
+			}
+			if detail, _ := store.GetSession(x.ID); detail != nil {
+				t.Errorf("the conversation is there again, with %d rows", len(detail.Messages))
+			}
+		})
+	}
+}

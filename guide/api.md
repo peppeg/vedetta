@@ -161,7 +161,8 @@ much weight to give it.
 - `DELETE /api/v1/research/{id}` deletes the conversation with all its turns, like Delete
   on the page. What Vedetta keeps in memory of its requests goes too, and a request still
   waiting never starts. Deleting from the page, or deleting every search in Settings, does
-  the same.
+  the same. A question sent while a deletion is under way waits for it to end; a follow-up of
+  the conversation deleted meanwhile gets `404 not_found`.
 - `GET /api/v1/research/{id}/events?from=N` gives the events of a running research as the
   page gets them (Server-Sent Events). These events belong to the page and can change
   between versions. A program should rely on the status.

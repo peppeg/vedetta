@@ -36,6 +36,10 @@ type Handlers struct {
 
 	runs *runRegistry
 	api  apiQueue // /api/v1's researches, one at a time (apiv1.go)
+	// deleting: a deletion (a conversation, or all of them) and the intake of a
+	// request of the API do not interleave (Astra's review of 0.4.4): no request
+	// is accepted for a conversation being deleted, nor left to one deleted.
+	deleting sync.RWMutex
 
 	logins  loginLimiter // failed access codes (map R6)
 	checked codeCache    // codes already checked against a saved hash (map R6b)
@@ -393,6 +397,8 @@ func (h *Handlers) SessionItem(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(sessionView{SessionDetail: detail, Live: live})
 
 	case http.MethodDelete:
+		h.deleting.Lock()
+		defer h.deleting.Unlock()
 		h.forgetJobs(id) // what the API keeps of it goes too (spec 0.4.4, A1)
 		h.runs.cancelSession(id, 10*time.Second)
 		if err := h.engine.Storage().DeleteSession(id); err != nil {
