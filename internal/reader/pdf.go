@@ -154,7 +154,7 @@ func (p *PDFReader) Read(ctx context.Context, targetURL string) (*Document, erro
 		"source_type": "pdf",
 		"pages":       strconv.Itoa(pages),
 		"pages_read":  strconv.Itoa(read),
-		"truncated":   strconv.FormatBool(truncated),
+		MetaTruncated: strconv.FormatBool(truncated),
 	}
 	setDates(meta, MetaFileCreated, MetaFileModified, dates.Published, dates.Modified, now)
 	return &Document{

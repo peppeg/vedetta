@@ -857,6 +857,13 @@ var stepMessages = map[string]map[string]string{
 		"fr": "Mais la réécriture demandée n'a pas abouti : ceci est le premier brouillon, et les phrases renvoyées sont restées telles quelles.",
 		"es": "Pero la reescritura pedida no se completó: este es el primer borrador, y las frases devueltas quedaron como estaban.",
 	},
+	"loop_note_download_partial": {
+		"it": "Pagine più grandi di %d MB, scaricate solo in parte: %d.",
+		"en": "Pages larger than %d MB, downloaded only in part: %d.",
+		"de": "Seiten größer als %d MB, nur teilweise heruntergeladen: %d.",
+		"fr": "Pages de plus de %d Mo, téléchargées en partie seulement : %d.",
+		"es": "Páginas de más de %d MB, descargadas solo en parte: %d.",
+	},
 	"loop_note_pdf_partial": {
 		"it": "PDF letti solo in parte: %d.",
 		"en": "PDFs read only in part: %d.",

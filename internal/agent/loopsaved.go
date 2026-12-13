@@ -21,6 +21,10 @@ type PageRead struct {
 	Modified  string `json:"modified,omitempty"`
 	FileDate  bool   `json:"file_date,omitempty"` // the dates are a PDF file's, not always the document's
 	Partial   bool   `json:"partial,omitempty"`   // the model got only a part of it
+	// Why, in order: download (the reader stopped at its limit) or extraction (a PDF
+	// not read whole), then room (it did not fit in the conversation). Absent when
+	// the page is whole (spec 0.4.4 R02).
+	PartialWhy []string `json:"partial_why,omitempty"`
 	// When its text was fetched (RFC 3339). FromMemory: from Vedetta's memory, read
 	// more than loopMemoryAge before the research, and the model was told so.
 	ReadAt     string `json:"read_at,omitempty"`
@@ -53,7 +57,7 @@ func (l *deepLoop) pagesRead() (read, removed []PageRead) {
 
 func pageReadOf(p *loopPage) PageRead {
 	out := PageRead{URL: p.URL, Title: p.Title, Partial: p.Partial, FileDate: p.Dates.File, FromMemory: !p.ReadOn.IsZero(),
-		GivenBytes: len(p.Text), GivenSHA256: textSHA256(p.Text)}
+		GivenBytes: len(p.Text), GivenSHA256: textSHA256(p.Text), PartialWhy: p.PartialWhy}
 	if !p.Dates.Published.IsZero() {
 		out.Published = p.Dates.Published.Format(time.DateOnly)
 	}
@@ -65,6 +69,13 @@ func pageReadOf(p *loopPage) PageRead {
 	}
 	return out
 }
+
+// The reasons a page is partial (PageRead.PartialWhy).
+const (
+	PartialDownload   = "download"
+	PartialExtraction = "extraction"
+	PartialRoom       = "room"
+)
 
 func textSHA256(text string) string {
 	sum := sha256.Sum256([]byte(text))

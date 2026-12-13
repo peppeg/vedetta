@@ -22,6 +22,8 @@
 - **Follow-up questions** count, of each page read before, only the text the model had: not
   the rest of a page too long to fit, nor a copy of the page read again since. The page stays
   on the list the model gets, and it can open it again.
+- **A page larger than 4 MB** is no longer cut without a word: the model is told it has only
+  the first part, and the notes say how many pages were cut so.
 - **The note on the backup search service** says why it was used: when the main service found
   nothing, it no longer says the main service "did not always answer".
 - **Names sent back:** when a page the model read writes a name almost the same ("Besidotech",

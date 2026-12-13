@@ -101,13 +101,14 @@ func (l *deepLoop) tools() []llm.Tool {
 // loopPage is a page read in this session: Text is what the model got, the whole
 // page unless it does not fit in the conversation.
 type loopPage struct {
-	URL     string
-	Title   string
-	Text    string
-	Partial bool
-	ReadOn  time.Time    // when the page was read, if it comes from Vedetta's memory (read more than loopMemoryAge ago); zero otherwise
-	Dates   reader.Dates // the dates the page declares (loopdates.go)
-	Fetched time.Time    // when its text was fetched, from the memory too (PageRead.ReadAt)
+	URL        string
+	Title      string
+	Text       string
+	Partial    bool
+	PartialWhy []string     // why it is partial, in order: PartialDownload or PartialExtraction, then PartialRoom
+	ReadOn     time.Time    // when the page was read, if it comes from Vedetta's memory (read more than loopMemoryAge ago); zero otherwise
+	Dates      reader.Dates // the dates the page declares (loopdates.go)
+	Fetched    time.Time    // when its text was fetched, from the memory too (PageRead.ReadAt)
 }
 
 // loopCall is one tool call, for the session record and the steps shown.
@@ -130,7 +131,10 @@ type LoopStats struct {
 	// Pages too long for the conversation: the model got only their beginning.
 	PagesPartial int `json:"pages_partial,omitempty"`
 	PDFsPartial  int `json:"pdfs_partial,omitempty"` // PDFs the reader read only in part (time or page limit)
-	FreshReads   int `json:"fresh_reads,omitempty"`  // pages the model asked to read again now (map R2b)
+	// Pages larger than the HTTP reader downloads: the model got their first part
+	// (spec 0.4.4 R02).
+	PagesCutDownload int `json:"pages_cut_download,omitempty"`
+	FreshReads       int `json:"fresh_reads,omitempty"` // pages the model asked to read again now (map R2b)
 	// The model's memory and the conversation it allows (DL3): where the memory
 	// comes from (setting, models, props, refusal, default), the limit in bytes,
 	// and the most the conversation reached.
@@ -834,9 +838,9 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 	}
 	anchors := anchorCitations(fullAnswer.String(), anchorTexts, pool, StepMessage(params.AnswerLanguage, "deduction_label"))
 	searches, empty := l.rep.Searches()
-	log.Printf("[telemetry] session=%s deeploop turns=%d calls=%d searches=%d empty=%d reads=%d pages_read=%d unreadable=%d repeats=%d closed_by=%s pages_cited=%d links_verified=%d/%d links_dropped=%d numbers_missing=%d/%d rewrite_names=%d answer_chars=%d thinking_chars=%d pages_partial=%d context=%d (%s) limit_chars=%d peak_chars=%d",
+	log.Printf("[telemetry] session=%s deeploop turns=%d calls=%d searches=%d empty=%d reads=%d pages_read=%d unreadable=%d repeats=%d closed_by=%s pages_cited=%d links_verified=%d/%d links_dropped=%d numbers_missing=%d/%d rewrite_names=%d answer_chars=%d thinking_chars=%d pages_partial=%d pages_cut_download=%d context=%d (%s) limit_chars=%d peak_chars=%d",
 		params.SessionID, l.stats.Turns, l.stats.Calls, searches, empty, l.stats.Reads, l.stats.PagesRead, l.stats.Unreadable,
-		l.stats.Repeats, l.stats.ClosedBy, l.stats.PagesCited, l.stats.LinksVerified, l.stats.LinksChecked, reconciler.DroppedPhantomURLs(), len(l.stats.NumbersMissing), l.stats.NumbersChecked, nameMissCount(l.stats.RewriteNames), fullAnswer.Len(), fullThinking.Len(), l.stats.PagesPartial,
+		l.stats.Repeats, l.stats.ClosedBy, l.stats.PagesCited, l.stats.LinksVerified, l.stats.LinksChecked, reconciler.DroppedPhantomURLs(), len(l.stats.NumbersMissing), l.stats.NumbersChecked, nameMissCount(l.stats.RewriteNames), fullAnswer.Len(), fullThinking.Len(), l.stats.PagesPartial, l.stats.PagesCutDownload,
 		l.stats.ContextTokens, l.stats.ContextSource, l.stats.ContextLimitChars, l.stats.ContextPeakChars)
 	var cacheStats *cache.Stats
 	if cacheSess != nil {
@@ -1516,10 +1520,21 @@ func (l *deepLoop) read(ctx context.Context, c *loopCall) string {
 		page.Fetched = time.Now()
 	}
 	head := ""
-	// A PDF the reader could not finish says so, as a page cut below does
-	// (Piano dopo audit 1.5 / R9).
-	if doc.Metadata["truncated"] == "true" {
+	switch {
+	case doc.Metadata[reader.MetaTruncated] != "true":
+	case doc.Metadata[reader.MetaTruncatedWhy] == "size":
+		// A page larger than the reader downloads says so too (spec 0.4.4 R02).
 		page.Partial = true
+		page.PartialWhy = append(page.PartialWhy, PartialDownload)
+		l.stats.PagesCutDownload++
+		log.Printf("[deeploop] session=%s read url=%s partial at download chars=%d", l.params.SessionID, c.URL, len(doc.Content))
+		head = fmt.Sprintf("Only the first part of this page could be downloaded: it is larger than %d MB. What you need may be in the rest: look for it in another source, and say so if you could not find it.\n",
+			reader.HTTPMaxBody>>20)
+	default:
+		// A PDF the reader could not finish says so, as a page cut below does
+		// (Piano dopo audit 1.5 / R9).
+		page.Partial = true
+		page.PartialWhy = append(page.PartialWhy, PartialExtraction)
 		l.stats.PDFsPartial++
 		log.Printf("[deeploop] session=%s read url=%s pdf partial pages=%s of %s", l.params.SessionID, c.URL, doc.Metadata["pages_read"], doc.Metadata["pages"])
 		head = fmt.Sprintf("Only the first %s of the %s pages of this PDF could be read. What you need may be in the rest: look for it in another source, and say so if you could not find it.\n",
@@ -1538,6 +1553,7 @@ func (l *deepLoop) read(ctx context.Context, c *loopCall) string {
 	if len(doc.Content) > l.room {
 		page.Text = cutAtLine(doc.Content, l.room/2)
 		page.Partial = true
+		page.PartialWhy = append(page.PartialWhy, PartialRoom)
 		l.stats.PagesPartial++
 		log.Printf("[deeploop] session=%s read url=%s partial chars=%d of %d", l.params.SessionID, c.URL, len(page.Text), len(doc.Content))
 		head += "This page is too long for this conversation: you have only its beginning. What you need may be in the rest: look for it in another source, and say so if you could not find it.\n"
@@ -2044,6 +2060,9 @@ func loopNote(lang string, s LoopStats, searches, dropped int) string {
 	}
 	if s.PDFsPartial > 0 {
 		note += "\n\n*" + StepMessage(lang, "loop_note_pdf_partial", s.PDFsPartial) + "*"
+	}
+	if s.PagesCutDownload > 0 {
+		note += "\n\n*" + StepMessage(lang, "loop_note_download_partial", reader.HTTPMaxBody>>20, s.PagesCutDownload) + "*"
 	}
 	if n := s.granted(); n > 0 {
 		note += "\n\n*" + StepMessage(lang, "loop_note_grant", n*loopGrantCalls) + "*"

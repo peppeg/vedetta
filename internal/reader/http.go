@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -39,9 +40,21 @@ func NewDirectHTTPClient() *DirectHTTPClient {
 				return ValidateSafeURL(req.URL.String())
 			},
 		},
-		maxBodySize: 4 * 1024 * 1024, // 4MB
+		maxBodySize: HTTPMaxBody,
 	}
 }
+
+// HTTPMaxBody is how much of a page the HTTP reader downloads: past it the page is
+// cut, and marked (spec 0.4.4 R02).
+const HTTPMaxBody = 4 << 20
+
+// A document read only in part says so in its metadata: MetaTruncated "true", and
+// MetaTruncatedWhy "size" when the HTTP reader stopped at HTTPMaxBody. A PDF read
+// in part has no why: its pages or its time ran out.
+const (
+	MetaTruncated    = "truncated"
+	MetaTruncatedWhy = "truncated_why"
+)
 
 func (h *DirectHTTPClient) Name() string {
 	return "http"
@@ -96,16 +109,18 @@ func (h *DirectHTTPClient) readChecked(ctx context.Context, targetURL string) (*
 		return nil, fmt.Errorf("%w: content-type %s indicates a binary document", ErrUnsupportedFormat, ct)
 	}
 
-	// 4. Read body with limit
-	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, h.maxBodySize))
+	// 4. Read body with limit, and one byte more: that byte says the page goes on.
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, h.maxBodySize+1))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response body: %w", err)
 	}
 
 	// 5. Parse HTML & extract text
-	if int64(len(bodyBytes)) >= h.maxBodySize {
+	cut := int64(len(bodyBytes)) > h.maxBodySize
+	if cut {
 		// Cut at the limit, perhaps inside a letter: that is not another encoding.
-		bodyBytes = wholeRunes(bodyBytes)
+		bodyBytes = wholeRunes(bodyBytes[:h.maxBodySize])
+		log.Printf("[http] url=%s cut at download: larger than %d bytes", targetURL, h.maxBodySize)
 	}
 	page := toUTF8(bodyBytes, resp.Header.Get("Content-Type"))
 	title, desc, content, err := extractHTMLTextFrom(page, resp.Request.URL.String(), httpReaderV2.Load())
@@ -129,6 +144,9 @@ func (h *DirectHTTPClient) readChecked(ctx context.Context, targetURL string) (*
 	}
 	pub, mod := HTMLDates(page)
 	setDates(meta, MetaPublished, MetaModified, pub, mod, now)
+	if cut {
+		meta[MetaTruncated], meta[MetaTruncatedWhy] = "true", "size"
+	}
 	return &Document{
 		Title:       title,
 		URL:         targetURL,
