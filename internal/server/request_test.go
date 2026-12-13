@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -12,7 +13,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"vedetta/internal/agent"
 	"vedetta/internal/storage"
 )
 
@@ -381,4 +384,75 @@ func mapValues(m map[string]*apiJob) []*apiJob {
 		out = append(out, j)
 	}
 	return out
+}
+
+// Astra's review of 0.4.4, B2: a GET reads the archive, the search saves its row
+// and ends, then the GET reads the queue. The request is over there and its row
+// is not in the copy read: it is read again, and the answer is done, never failed
+// or interrupted. Deterministic: the search can save only when the GET lets it.
+func TestAPIv1_ReadDuringTheEnd(t *testing.T) {
+	// endBetween lets the search end between the two reads, and checks that the
+	// copy read first had no row of it.
+	endBetween := func(t *testing.T, h *Handlers, store *storage.Storage, id string, release func(), over func() bool) {
+		h.api.afterRead = func() {
+			h.api.afterRead = nil
+			if detail, _ := store.GetSession(id); detail == nil || len(detail.Messages) != 0 {
+				t.Fatalf("the copy read first already has the row")
+			}
+			release()
+			waitFor(t, "the search to be over", over)
+		}
+	}
+	apiOver := func(h *Handlers, rid string) func() bool {
+		return func() bool {
+			h.api.mu.Lock()
+			defer h.api.mu.Unlock()
+			job := h.api.jobs[rid]
+			return job != nil && job.phase == jobOver
+		}
+	}
+
+	for _, byRequest := range []bool{true, false} {
+		name := map[bool]string{true: "by request_id", false: "the latest"}[byRequest]
+		t.Run(name, func(t *testing.T) {
+			m := newFakeModel(t, false)
+			h, store := newAPIHandlers(t, m.srv.URL)
+			start := apiStart(t, h, `{"question":"the end"}`)
+			waitFor(t, "the model to be asked", func() bool { return m.chats() >= 1 })
+			endBetween(t, h, store, start.ID, m.release, apiOver(h, start.RequestID))
+			path := "/api/v1/research/" + start.ID
+			if byRequest {
+				path += "?request_id=" + start.RequestID
+			}
+			v := apiRead(t, h, path)
+			if h.api.afterRead != nil {
+				t.Fatal("the GET did not pass between its two reads")
+			}
+			if v.Status != "done" || v.Result == nil || v.Error != nil {
+				t.Fatalf("saved and over = %s, error %+v", v.Status, v.Error)
+			}
+		})
+	}
+
+	t.Run("a search of the page", func(t *testing.T) {
+		h, store := newAPIHandlers(t, "http://127.0.0.1:9")
+		sess, err := store.CreateSession("asked on the page", "deep")
+		if err != nil {
+			t.Fatal(err)
+		}
+		gate := make(chan struct{})
+		run := h.runs.start("asked on the page", sess.ID, time.Minute, func(ctx context.Context, emit agent.Emitter) error {
+			<-gate
+			return store.AddMessage(storage.TurnMessage{SessionID: sess.ID, Role: "assistant", Query: "asked on the page",
+				Content: "The answer.", Mode: "deep", Outcome: storage.OutcomeDone})
+		})
+		if run == nil {
+			t.Fatal("the search did not start")
+		}
+		endBetween(t, h, store, sess.ID, func() { close(gate) }, run.isFinished)
+		v := apiRead(t, h, "/api/v1/research/"+sess.ID)
+		if v.Status != "done" || v.Result == nil || v.Turn != 1 {
+			t.Fatalf("saved and over = %s, turn %d", v.Status, v.Turn)
+		}
+	})
 }

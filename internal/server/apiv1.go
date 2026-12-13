@@ -79,6 +79,8 @@ type apiQueue struct {
 	active  *apiJob
 	jobs    map[string]*apiJob // by request_id: every request known, until apiJobKeep after its end
 	seq     uint64
+
+	afterRead func() // tests only: between apiGet's read of the archive and its read of the queue
 }
 
 type apiError struct {
@@ -455,17 +457,23 @@ type apiResearch struct {
 
 func (h *Handlers) apiGet(w http.ResponseWriter, r *http.Request, id string) {
 	requestID := strings.TrimSpace(r.URL.Query().Get("request_id"))
-	detail, err := h.engine.Storage().GetSession(id)
-	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "storage_error", err.Error())
-		return
-	}
-	if detail == nil {
-		if requestID != "" {
-			writeAPIError(w, http.StatusNotFound, "request_unknown", requestUnknown)
-			return
+	read := func() *storage.SessionDetail {
+		detail, err := h.engine.Storage().GetSession(id)
+		if err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "storage_error", err.Error())
+			return nil
 		}
-		writeAPIError(w, http.StatusNotFound, "not_found", "no research with this id")
+		if detail == nil {
+			if requestID != "" {
+				writeAPIError(w, http.StatusNotFound, "request_unknown", requestUnknown)
+				return nil
+			}
+			writeAPIError(w, http.StatusNotFound, "not_found", "no research with this id")
+		}
+		return detail
+	}
+	detail := read()
+	if detail == nil {
 		return
 	}
 	turn := 0
@@ -481,7 +489,20 @@ func (h *Handlers) apiGet(w http.ResponseWriter, r *http.Request, id string) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "give turn or request_id, not both")
 		return
 	}
-	view, missing := h.apiView(detail, turn, requestID)
+	if h.api.afterRead != nil {
+		h.api.afterRead()
+	}
+	view, missing, stale := h.apiView(detail, turn, requestID)
+	// The archive is read before the queue: a search that ended in between is over
+	// in the queue and has no row in this copy. Its row, if saved, was written
+	// before it ended: a copy read now has it (Astra's review of 0.4.4, B2). A
+	// third read only if another search of the conversation ended meanwhile too.
+	for reads := 1; stale && reads < 3; reads++ {
+		if detail = read(); detail == nil {
+			return
+		}
+		view, missing, stale = h.apiView(detail, turn, requestID)
+	}
 	switch missing {
 	case "request_unknown":
 		writeAPIError(w, http.StatusNotFound, "request_unknown", requestUnknown)
@@ -497,8 +518,9 @@ const requestUnknown = "this request is no longer known: Vedetta was restarted, 
 // apiView describes a turn of a conversation (spec 0.4.4 R06): the request
 // request_id, or the turn at position turn, or, with neither, the latest that
 // Vedetta knows. A request is read from memory while the API knows it, from its
-// saved row after. It returns what is missing, if anything.
-func (h *Handlers) apiView(detail *storage.SessionDetail, turn int, requestID string) (apiResearch, string) {
+// saved row after. It returns what is missing, if anything, and stale when what
+// it says of a search over rests on a row this copy of the archive lacks.
+func (h *Handlers) apiView(detail *storage.SessionDetail, turn int, requestID string) (apiResearch, string, bool) {
 	saved := detail.Messages
 	origin := "page"
 	if detail.Origin == storage.OriginAPI {
@@ -536,22 +558,24 @@ func (h *Handlers) apiView(detail *storage.SessionDetail, turn int, requestID st
 	q.mu.Unlock()
 
 	if snap != nil {
-		return h.viewJob(v, saved, *snap), ""
+		view, stale := h.viewJob(v, saved, *snap)
+		return view, "", stale
 	}
 	if requestID != "" {
 		for i, m := range saved {
 			if m.RequestID == requestID {
 				v.Turn = i + 1
 				h.fillSaved(&v, m)
-				return v, ""
+				return v, "", false
 			}
 		}
-		return v, "request_unknown"
+		return v, "request_unknown", false
 	}
 	// A saved turn the API still knows is read from its request: the times too.
 	savedTurn := func(n int) apiResearch {
 		if s := h.knownJob(detail.ID, saved[n-1].RequestID); s != nil {
-			return h.viewJob(v, saved, *s)
+			view, _ := h.viewJob(v, saved, *s) // its row is in saved
+			return view
 		}
 		v.Turn = n
 		h.fillSaved(&v, saved[n-1])
@@ -571,7 +595,7 @@ func (h *Handlers) apiView(detail *storage.SessionDetail, turn int, requestID st
 		v.CreatedAt = localTime(detail.CreatedAt)
 	}
 	if turn <= len(saved) {
-		return savedTurn(turn), ""
+		return savedTurn(turn), "", false
 	}
 	if turn == len(saved)+1 {
 		if run := h.runs.get(detail.ID); run != nil && !run.isFinished() {
@@ -579,16 +603,17 @@ func (h *Handlers) apiView(detail *storage.SessionDetail, turn int, requestID st
 			v.Question = run.query
 			p, _, _ := run.state()
 			v.Progress = &p
-			return v, ""
+			return v, "", false
 		}
 		// Asked, never answered, and nobody is working on it: Vedetta was restarted.
+		// Or a search of the page saved its row after this copy was read: stale.
 		v.Status = "interrupted"
 		if turn == 1 {
 			v.Question = detail.Title
 		}
-		return v, ""
+		return v, "", true
 	}
-	return v, "turn_not_found"
+	return v, "turn_not_found", false
 }
 
 // jobSnap is a request as it was under the lock.
@@ -619,8 +644,9 @@ func (h *Handlers) pageRunning(sessionID string) bool {
 }
 
 // viewJob describes a request the API knows: waiting, running, or over, from its
-// saved row if it has one, from memory if not.
-func (h *Handlers) viewJob(v apiResearch, saved []storage.TurnMessage, s jobSnap) apiResearch {
+// saved row if it has one, from memory if not. stale: it is over and saved has
+// no row of it, which a copy of the archive read before it ended would not.
+func (h *Handlers) viewJob(v apiResearch, saved []storage.TurnMessage, s jobSnap) (view apiResearch, stale bool) {
 	job := s.job
 	v.Turn, v.RequestID, v.Question = job.turn, job.requestID, job.question
 	v.CreatedAt = localTime(job.created)
@@ -630,12 +656,12 @@ func (h *Handlers) viewJob(v apiResearch, saved []storage.TurnMessage, s jobSnap
 	switch s.status {
 	case "queued":
 		v.Status, v.QueuePosition = "queued", s.position
-		return v
+		return v, false
 	case "running":
 		v.Status = "running"
 		p, _, _ := job.run.state()
 		v.Progress = &p
-		return v
+		return v, false
 	}
 	for i, m := range saved {
 		if m.RequestID == job.requestID {
@@ -646,7 +672,7 @@ func (h *Handlers) viewJob(v apiResearch, saved []storage.TurnMessage, s jobSnap
 			if job.stopped {
 				v.Status = "stopped"
 			}
-			return v
+			return v, false
 		}
 	}
 	if !job.ended.IsZero() {
@@ -656,10 +682,10 @@ func (h *Handlers) viewJob(v apiResearch, saved []storage.TurnMessage, s jobSnap
 	case "failed":
 		v.Status = "failed"
 		v.Error = &apiError{Code: "not_started", Message: job.failure}
-		return v
+		return v, true
 	case "stopped": // stopped in the queue, and its row could not be saved
 		v.Status = "stopped"
-		return v
+		return v, true
 	}
 	if unsaved := job.unsaved; unsaved != nil {
 		// The archive refused the answer: it is given from memory, and said.
@@ -669,11 +695,11 @@ func (h *Handlers) viewJob(v apiResearch, saved []storage.TurnMessage, s jobSnap
 			v.Status = "stopped"
 		}
 		v.Error = &apiError{Code: "not_saved", Message: "the answer could not be saved in the archive: it is kept in memory for 24 hours, or until Vedetta restarts"}
-		return v
+		return v, true
 	}
 	if job.stopped {
 		v.Status = "stopped"
-		return v
+		return v, true
 	}
 	failure := job.runFailure
 	v.Status = "failed"
@@ -681,7 +707,7 @@ func (h *Handlers) viewJob(v apiResearch, saved []storage.TurnMessage, s jobSnap
 		failure = "the research ended without an answer"
 	}
 	v.Error = &apiError{Code: "research_failed", Message: failure}
-	return v
+	return v, true
 }
 
 // fillSaved describes a saved turn, by its outcome (spec 0.4.4 R05): the rows
