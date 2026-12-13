@@ -99,7 +99,8 @@ Before you read the answer, Vedetta:
   the page does not say it, the sentence is corrected or the link goes;
 - checks that the searches the answer talks about were really made.
 
-Under the answer you find the searches, the pages read and the sentences still to check.
+Under the answer you can see what was searched for and which pages were read. Vedetta also
+highlights sentences containing numbers it could not find in the available evidence.
 Then you can go on with other questions. The details are in
 [How a research works](guide/how-it-works.md).
 
@@ -111,7 +112,9 @@ Then you can go on with other questions. The details are in
   sentence. If you need the answer for something important, open the sources.
 - The result depends on the services you choose, above all on the model. Some read many
   pages, others stop at the first ones.
-- What the search does not find, or the reader cannot open, is not in the answer.
+- The answer may be incomplete if relevant information cannot be found or a page cannot be
+  opened. The model may also draw on its own knowledge. Vedetta checks numbers, names and
+  citations against the available evidence, but some unsupported claims may remain.
 - The same question, asked another day, can have a different answer.
 
 Vedetta does not search for images and videos, has no widgets and, for now, does not read
