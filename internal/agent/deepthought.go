@@ -35,7 +35,7 @@ func (e *Engine) answerDeepThought(ctx context.Context, params SearchParams, emi
 		// The Stop, before the answer: the row says so, before the error.
 		errMsg := StepMessage(params.UILanguage, "error_no_answer")
 		if saver.saveEnd(ctx, "", errMsg, nil) != nil {
-			_ = emit(notSavedWarning(params.UILanguage))
+			saver.warn(emit, params.UILanguage, "warning_not_saved")
 		}
 		_ = emit(Event{Type: EventError, Data: map[string]string{"error": errMsg}})
 		return fmt.Errorf("%s", errMsg)

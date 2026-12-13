@@ -379,6 +379,15 @@ var stepMessages = map[string]map[string]string{
 		"fr": "La réponse n'a pas été enregistrée dans l'archive : copie-la si tu en as besoin.",
 		"es": "La respuesta no se guardó en el archivo: cópiala si la necesitas.",
 	},
+	// Astra's review of 0.4.4, B1: the archive refused the new conversation; the
+	// research goes on, its answer only on the screen
+	"warning_not_created": {
+		"it": "Non è stato possibile creare la conversazione nell'archivio: la ricerca continua, ma la risposta non verrà salvata. Copiala se ti serve.",
+		"en": "The conversation could not be created in the archive: the research goes on, but the answer will not be saved. Copy it if you need it.",
+		"de": "Das Gespräch konnte im Archiv nicht angelegt werden: die Recherche läuft weiter, aber die Antwort wird nicht gespeichert. Kopiere sie, wenn du sie brauchst.",
+		"fr": "La conversation n'a pas pu être créée dans l'archive : la recherche continue, mais la réponse ne sera pas enregistrée. Copie-la si tu en as besoin.",
+		"es": "La conversación no se pudo crear en el archivo: la búsqueda continúa, pero la respuesta no se guardará. Cópiala si la necesitas.",
+	},
 	"warning_search_fallback": {
 		"it": "Il servizio di ricerca scelto ha avuto problemi: alcune ricerche sono passate a quello di riserva.",
 		"en": "The chosen search service had problems: some searches went to the backup one.",

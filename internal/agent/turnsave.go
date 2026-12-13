@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"sync"
@@ -28,10 +29,15 @@ const DoneUnsaved = "unsaved_message"
 type turnSave struct {
 	store  *storage.Storage
 	params SearchParams
+	// lost: the archive is there but could not create the conversation (Astra's
+	// review of 0.4.4, B1). Not an archive left out: nothing can be saved, and
+	// whoever reads is told, at once and in "done".
+	lost error
 
-	mu    sync.Mutex
-	tried bool
-	err   error
+	mu     sync.Mutex
+	tried  bool
+	err    error
+	warned bool
 }
 
 type turnSaveKey struct{}
@@ -50,9 +56,9 @@ func (e *Engine) turnSaver(ctx context.Context, params SearchParams) *turnSave {
 	return &turnSave{store: e.storage, params: params}
 }
 
-// enabled: there is an archive and a session to write to.
+// enabled: there is an archive, and a session to write to or one it could not create.
 func (s *turnSave) enabled() bool {
-	return s.store != nil && s.params.SessionID != ""
+	return s.store != nil && (s.params.SessionID != "" || s.lost != nil)
 }
 
 // done reports whether the row was already written, or tried.
@@ -72,6 +78,11 @@ func (s *turnSave) save(msg storage.TurnMessage) error {
 	s.tried = true
 	if !s.enabled() {
 		return nil
+	}
+	if s.params.SessionID == "" {
+		s.err = fmt.Errorf("the conversation could not be created: %w", s.lost)
+		log.Printf("[deep] request=%s the turn (%s) was not saved: %v", s.params.RequestID, msg.Outcome, s.err)
+		return s.err
 	}
 	msg.SessionID, msg.Role, msg.Query, msg.RequestID = s.params.SessionID, "assistant", strings.TrimSpace(s.params.Query), s.params.RequestID
 	if msg.Mode == "" {
@@ -115,11 +126,19 @@ func answerOutcome(ctx context.Context, partial bool) string {
 	}
 }
 
-// notSavedWarning tells whoever reads that the archive refused the answer.
-func notSavedWarning(lang string) Event {
-	return Event{Type: EventWarning, Data: map[string]string{
-		"kind": string(WarnKindNotSaved), "warning": StepMessage(lang, "warning_not_saved"),
-	}}
+// warn tells whoever reads that the archive refused the answer, once: key is
+// warning_not_saved, or warning_not_created when the conversation never was.
+func (s *turnSave) warn(emit func(Event) error, lang, key string) {
+	s.mu.Lock()
+	already := s.warned
+	s.warned = true
+	s.mu.Unlock()
+	if already {
+		return
+	}
+	_ = emit(Event{Type: EventWarning, Data: map[string]string{
+		"kind": string(WarnKindNotSaved), "warning": StepMessage(lang, key),
+	}})
 }
 
 // markSaved says in the "done" event whether the answer is in the archive. When it
@@ -131,7 +150,7 @@ func markSaved(done map[string]interface{}, s *turnSave, err error, row storage.
 	}
 	done["saved"] = err == nil
 	if err != nil {
-		_ = emit(notSavedWarning(lang))
+		s.warn(emit, lang, "warning_not_saved")
 		// The API gives the answer and its data, not the reasoning or the sources:
 		// kept for 24 hours, the row weighs as the answer (spec 0.4.4 R07).
 		row.Thinking, row.Sources = "", nil

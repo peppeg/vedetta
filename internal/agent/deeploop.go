@@ -861,7 +861,7 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 		meta := &AnswerMeta{Version: answerMetaVersion, Loop: &stats, LLMTrouble: trouble.snapshot(),
 			SearchQueries: searches, EmptySearches: empty, Language: params.AnswerLanguage, Model: client.Model()}
 		if saver.saveEnd(ctx, fullThinking.String(), errMsg, meta) != nil {
-			_ = l.emit(notSavedWarning(params.UILanguage))
+			saver.warn(l.emit, params.UILanguage, "warning_not_saved")
 		}
 		_ = l.emit(Event{Type: EventError, Data: map[string]string{"error": errMsg}})
 		return fmt.Errorf("%s", errMsg)

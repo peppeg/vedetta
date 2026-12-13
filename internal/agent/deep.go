@@ -68,15 +68,22 @@ func (e *Engine) ExecuteDeepPath(ctx context.Context, params SearchParams, emit 
 
 	// The session: a new one, or the earlier turns of this one for a follow-up.
 	var history []storage.TurnMessage
+	var notCreated error // the archive is there and refused the new conversation
 	if e.storage != nil {
 		if params.SessionID == "" {
 			sess, sErr := e.storage.CreateSession(query, params.Mode)
-			if sErr == nil && sess != nil {
+			if sErr == nil && sess == nil {
+				sErr = errors.New("no conversation returned")
+			}
+			if sErr == nil {
 				params.SessionID = sess.ID
 				_ = safeEmit(Event{
 					Type: EventSession,
 					Data: map[string]string{"session_id": sess.ID, "title": sess.Title},
 				})
+			} else {
+				log.Printf("[deep] the conversation could not be created: %v", sErr)
+				notCreated = sErr
 			}
 		} else {
 			detail, sErr := e.storage.GetSession(params.SessionID)
@@ -104,8 +111,13 @@ func (e *Engine) ExecuteDeepPath(ctx context.Context, params SearchParams, emit 
 	// The row of this turn (spec 0.4.4 R05): the paths that answer write it before
 	// "done"; when they end in an error without writing it, it is written here,
 	// before the error reaches whoever asked.
-	saver := &turnSave{store: e.storage, params: params}
+	saver := &turnSave{store: e.storage, params: params, lost: notCreated}
 	ctx = withTurnSave(ctx, saver)
+	if notCreated != nil {
+		// Said now, not after minutes of work: the research goes on, the answer will
+		// be on the screen only (Astra's review of 0.4.4, B1).
+		saver.warn(safeEmit, params.UILanguage, "warning_not_created")
+	}
 
 	var err error
 	if e.deepThought.Load() {
@@ -119,7 +131,7 @@ func (e *Engine) ExecuteDeepPath(ctx context.Context, params SearchParams, emit 
 	}
 	if err != nil && !saver.done() {
 		if saver.saveEnd(ctx, "", err.Error(), nil) != nil {
-			_ = safeEmit(notSavedWarning(params.UILanguage))
+			saver.warn(safeEmit, params.UILanguage, "warning_not_saved")
 		}
 	}
 	return err

@@ -15,7 +15,9 @@
   how it ended (failed, with why, or stopped), on the page and in the API, and the next question
   keeps its own number. The model does not get it: it takes none of the earlier turns it sees.
   The answer is saved before Vedetta says it is done; if the archive refuses it, the page says
-  so and the API gives it from memory (`error.code` `not_saved`).
+  so and the API gives it from memory (`error.code` `not_saved`). If the archive cannot even
+  create the conversation of a new question, the page says so at once, and the research goes on
+  with its answer on the screen only.
 - **A page taken out because the conversation grew too long** no longer counts as read
   anywhere: not when the search is reopened, not in the follow-up questions, not in the API.
   The addresses written only in it no longer count as seen by the model.

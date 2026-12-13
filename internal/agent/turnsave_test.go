@@ -46,12 +46,18 @@ func newTurnSaveRig(t *testing.T, turns ...string) *turnSaveRig {
 // refuseWrites makes the archive refuse every new row, as a full disk would.
 func (r *turnSaveRig) refuseWrites(t *testing.T) {
 	t.Helper()
+	r.refuseInserts(t, "messages")
+}
+
+// refuseInserts makes the archive refuse every insert into table.
+func (r *turnSaveRig) refuseInserts(t *testing.T, table string) {
+	t.Helper()
 	db, err := sql.Open("sqlite", r.path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`CREATE TRIGGER refuse BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;`); err != nil {
+	if _, err := db.Exec(`CREATE TRIGGER refuse_` + table + ` BEFORE INSERT ON ` + table + ` BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -265,4 +271,105 @@ func lastOf(events []Event, typ EventType) Event {
 		}
 	}
 	return Event{}
+}
+
+// Astra's review of 0.4.4, B1: the archive is there and refuses its first write,
+// the new conversation. The research goes on, whoever reads is told at once, the
+// answer is on the screen and "done" says it was not saved; an archive left out
+// on purpose says nothing of the kind.
+func TestTurnSave_ConversationNotCreated(t *testing.T) {
+	answer := "Komodo 1.19 è l'ultima versione. " + prose(20)
+	notSaved := func(seen *seenEvents) (at []int, texts []string) {
+		for i, ev := range seen.events {
+			if ev.Type == EventWarning && ev.Data.(map[string]string)["kind"] == string(WarnKindNotSaved) {
+				at = append(at, i)
+				texts = append(texts, ev.Data.(map[string]string)["warning"])
+			}
+		}
+		return at, texts
+	}
+
+	t.Run("answer", func(t *testing.T) {
+		r := newTurnSaveRig(t, callTurn("c1", "search", `{"query":"komodo"}`), contentTurn(answer))
+		r.refuseInserts(t, "sessions")
+		seen, err := r.ask(t, context.Background(), "", "Qual è l'ultima versione di Komodo?", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seen.sid != "" {
+			t.Errorf("a session event named %q, and the archive refused it", seen.sid)
+		}
+		at, texts := notSaved(seen)
+		firstStep, firstToken, doneAt := -1, -1, -1
+		var shown strings.Builder
+		for i, ev := range seen.events {
+			switch ev.Type {
+			case EventStep:
+				if firstStep < 0 {
+					firstStep = i
+				}
+			case EventToken:
+				if firstToken < 0 {
+					firstToken = i
+				}
+				shown.WriteString(ev.Data.(string))
+			case EventDone:
+				doneAt = i
+			}
+		}
+		if len(at) != 1 || texts[0] != StepMessage("", "warning_not_created") {
+			t.Fatalf("not-saved warnings = %d %q, want one, the conversation's", len(at), texts)
+		}
+		if firstStep < 0 || at[0] > firstStep {
+			t.Errorf("the warning at %d, after the work started at %d: it is said at once", at[0], firstStep)
+		}
+		if firstToken < 0 || !strings.Contains(shown.String(), "Komodo 1.19") || doneAt < 0 {
+			t.Fatalf("the answer was not shown (token at %d, done at %d)", firstToken, doneAt)
+		}
+		done := seen.events[doneAt].Data.(map[string]interface{})
+		if done["saved"] != false {
+			t.Errorf("saved = %v, want false", done["saved"])
+		}
+		unsaved, _ := done[DoneUnsaved].(*storage.TurnMessage)
+		if unsaved == nil || !strings.Contains(unsaved.Content, "Komodo 1.19") || unsaved.Outcome != storage.OutcomeDone {
+			t.Errorf("the row kept = %+v", unsaved)
+		}
+		if list, _ := r.store.ListSessions(); len(list) != 0 {
+			t.Errorf("sessions = %d, the archive refused them", len(list))
+		}
+	})
+
+	t.Run("failed", func(t *testing.T) {
+		r := newTurnSaveRig(t, reasoningTurn("Penso a come cercare."), reasoningTurn("Ancora niente."))
+		r.refuseInserts(t, "sessions")
+		seen, err := r.ask(t, context.Background(), "", "Qual è l'ultima versione di Komodo?", nil)
+		if err == nil {
+			t.Fatal("the research ended well without an answer")
+		}
+		if at, texts := notSaved(seen); len(at) != 1 {
+			t.Errorf("not-saved warnings = %q, want one: said once", texts)
+		}
+	})
+
+	t.Run("archive left out", func(t *testing.T) {
+		llm.ForgetLimits()
+		s := &scriptedLLM{turns: []string{callTurn("c1", "search", `{"query":"komodo"}`), contentTurn(answer)}, models: halogenTestModels}
+		srv := httptest.NewServer(http.HandlerFunc(s.handler))
+		defer srv.Close()
+		sp, rd := komodoTools()
+		e := NewEngine(sp, rd, llm.NewClient(srv.URL, "", "m"), nil)
+		e.SetDeepLoopMaxCalls(10)
+		r := &turnSaveRig{engine: e, model: s}
+		seen, err := r.ask(t, context.Background(), "", "Qual è l'ultima versione di Komodo?", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if at, texts := notSaved(seen); len(at) != 0 {
+			t.Errorf("not-saved warnings = %q with no archive", texts)
+		}
+		done := lastOf(seen.events, EventDone).Data.(map[string]interface{})
+		if _, said := done["saved"]; said || done[DoneUnsaved] != nil {
+			t.Errorf("done = saved %v, unsaved %v: nothing to say with no archive", done["saved"], done[DoneUnsaved])
+		}
+	})
 }
