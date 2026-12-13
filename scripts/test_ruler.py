@@ -101,6 +101,7 @@ class RoundTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db = os.path.join(tmp, "v.db")
             conn = sqlite3.connect(db)
+            self.addCleanup(conn.close)
             conn.execute("create table messages (session_id, role, content, sources_json, facts_json, "
                          "subqueries_json, meta_json, created_at)")
             conn.execute("insert into messages values ('s1', 'assistant', 'answer', '[]', ?, ?, '{}', 1)",

@@ -104,6 +104,7 @@ class ScoreKnownTest(unittest.TestCase):
         pages, and an old judge verdict on it is replaced."""
         import sqlite3
         db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
         db.execute("create table messages (session_id text, role text, content text, meta_json text, created_at text)")
         meta = {"loop": {"calls_detail": [{"tool": "read", "url": "https://www.comune.roma.it/pec", "result": "ok"}]}}
         db.execute("insert into messages values ('s1', 'assistant', 'Scrivi a a@pec.comune.roma.it e b@comune.roma.it, da io@pec.it', ?, '1')",
@@ -135,6 +136,7 @@ class ScoreKnownTest(unittest.TestCase):
         text is judged."""
         import sqlite3
         db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
         db.execute("create table messages (session_id text, role text, content text, meta_json text, created_at text)")
         db.execute("insert into messages values ('s1', 'assistant', 'risposta', '{}', '1')")
         cases = {"mel": {"must": [{"t": "efficace, 8 o 9 trial su 10", "e": "primary"}], "trap": []}}

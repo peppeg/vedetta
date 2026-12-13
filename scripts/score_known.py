@@ -240,7 +240,10 @@ def score(runs, cases, db, out_path, cfg=None, pages_of=round_pages):
     machine check are decided again every time. Returns every verdict of out_path."""
     current = {(k, kind, item["t"]) for k, c in cases.items() for kind in ("must", "trap") for item in c[kind]}
     checked = {(kind, item["t"]) for c in cases.values() for kind in ("must", "trap") for item in c[kind] if "check" in item}
-    done = json.load(open(out_path)) if os.path.exists(out_path) else []
+    done = []
+    if os.path.exists(out_path):
+        with open(out_path) as f:
+            done = json.load(f)
     done = [d for d in done if d["verdict"] != "ERROR" and (d["k"], d["kind"], d["item"]) in current
             and (d["kind"], d["item"]) not in checked]
     machine = machine_verdicts(runs, cases, db, pages_of)
@@ -259,7 +262,8 @@ def score(runs, cases, db, out_path, cfg=None, pages_of=round_pages):
         with cf.ThreadPoolExecutor(6) as pool:
             for res in pool.map(work, jobs):
                 done.append(res)
-    json.dump(done, open(out_path, "w"), ensure_ascii=False, indent=1)
+    with open(out_path, "w") as f:
+        json.dump(done, f, ensure_ascii=False, indent=1)
     print(f"{out_path}: {len(jobs)} scored, {len(machine)} by machine, {sum(d['verdict'] == 'ERROR' for d in done)} errors")
     return done
 

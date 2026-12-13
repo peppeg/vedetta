@@ -82,10 +82,11 @@ def access_headers():
     if not code:
         env = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".env")
         try:
-            for line in open(env, encoding="utf-8"):
-                k, sep, v = line.partition("=")
-                if sep and k.strip() == "VEDETTA_ACCESS_CODE" and not line.lstrip().startswith("#"):
-                    code = v.strip().strip('"').strip("'")
+            with open(env, encoding="utf-8") as f:
+                for line in f:
+                    k, sep, v = line.partition("=")
+                    if sep and k.strip() == "VEDETTA_ACCESS_CODE" and not line.lstrip().startswith("#"):
+                        code = v.strip().strip('"').strip("'")
         except OSError:
             pass
     return {"Authorization": "Bearer " + code} if code else {}

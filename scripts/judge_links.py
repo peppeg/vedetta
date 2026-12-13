@@ -31,6 +31,7 @@ judge would receive. Writes scripts/out/judgelinks_NAME.json. Stdlib only.
 """
 import argparse
 import collections
+import contextlib
 import hashlib
 import json
 import os
@@ -181,13 +182,14 @@ def load_turns(db, runs=None, where=None):
             rows = [r for r in rows if str(r.get(k)) == v]
         wanted = {r["sid"] for r in rows if r.get("sid")}
     turns = []
-    for sid, query, content, sources, meta, created in conn.execute(q):
-        if wanted is not None and sid not in wanted:
-            continue
-        m = json.loads(meta or "{}")
-        if (m.get("loop") or {}).get("calls"):
-            turns.append({"sid": sid, "query": query, "content": content, "sources": json.loads(sources or "[]") or [],
-                          "meta": m, "created": created})
+    with contextlib.closing(conn):  # a connection's own with closes the transaction, not the connection
+        for sid, query, content, sources, meta, created in conn.execute(q):
+            if wanted is not None and sid not in wanted:
+                continue
+            m = json.loads(meta or "{}")
+            if (m.get("loop") or {}).get("calls"):
+                turns.append({"sid": sid, "query": query, "content": content, "sources": json.loads(sources or "[]") or [],
+                              "meta": m, "created": created})
     return turns
 
 
