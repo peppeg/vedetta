@@ -40,6 +40,8 @@ var apiLanguages = map[string]bool{"it": true, "en": true, "de": true, "fr": tru
 
 // apiJob is a research asked through the API, from the queue to its end. What
 // it knows lives in memory: after a restart the saved answer is what is left.
+// At the end it keeps its final state and lets go of the search, whose events
+// only the registry keeps, for its window (spec 0.4.4 R07).
 type apiJob struct {
 	id        string // the session
 	requestID string // this request: new, never changes
@@ -50,11 +52,23 @@ type apiJob struct {
 	created   time.Time
 	started   time.Time
 	ended     time.Time
-	run       *searchRun
-	stopped   bool                 // stop was asked
-	failure   string               // it could not start
-	unsaved   *storage.TurnMessage // the answer the archive refused (spec 0.4.4 R05)
+	phase     jobPhase
+	run       *searchRun // while it runs; nil before and after
+	stopped   bool       // stop was asked
+	failure   string     // it could not start
+	// The final state, copied from the search at its end.
+	progress   runProgress
+	runFailure string               // the first error the search gave
+	unsaved    *storage.TurnMessage // the answer the archive refused (spec 0.4.4 R05)
 }
+
+type jobPhase int
+
+const (
+	jobQueued jobPhase = iota
+	jobRunning
+	jobOver // finished, stopped, or it could not start
+)
 
 // apiQueue runs the API's researches one at a time (D2): the model is one, and two
 // researches together slow each other and may run out of room. Searches from the
@@ -266,6 +280,9 @@ func (h *Handlers) forgetJobs(sessionID string) {
 	for rid, job := range q.jobs {
 		if match(job) {
 			job.stopped = true
+			if job.phase == jobQueued {
+				job.phase = jobOver
+			}
 			delete(q.jobs, rid)
 		}
 	}
@@ -276,7 +293,7 @@ func (h *Handlers) apiPump() {
 	q := &h.api
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if a := q.active; a != nil && a.run != nil && !a.run.isFinished() {
+	if a := q.active; a != nil && a.phase == jobRunning {
 		return
 	}
 	q.active = nil
@@ -320,15 +337,19 @@ func (h *Handlers) startJobLocked(job *apiJob) bool {
 	})
 	if run == nil {
 		job.failure = "a search was already running in this conversation"
-		job.ended = time.Now()
+		job.ended, job.phase = time.Now(), jobOver
 		return false
 	}
-	job.run, job.started = run, time.Now()
+	job.run, job.started, job.phase = run, time.Now(), jobRunning
 	go func() {
 		<-run.done
 		h.api.mu.Lock()
-		job.ended = time.Now()
+		// The final state, and the search let go: its events stay in the registry
+		// for its window, and no longer here for 24 hours.
+		job.progress, job.runFailure, _ = run.state()
 		job.unsaved = run.unsavedRow()
+		job.ended, job.phase, job.run = time.Now(), jobOver, nil
+		h.api.pruneLocked()
 		h.api.mu.Unlock()
 		h.apiPump()
 	}()
@@ -336,17 +357,17 @@ func (h *Handlers) startJobLocked(job *apiJob) bool {
 }
 
 // jobStatusLocked is where a job is; a finished one is done, stopped or failed
-// only by what was saved, which apiView reads.
+// by what was saved or kept, which viewJob reads.
 func (h *Handlers) jobStatusLocked(job *apiJob) string {
 	switch {
 	case job.failure != "":
 		return "failed"
-	case job.run == nil && job.stopped:
-		return "stopped"
-	case job.run == nil:
+	case job.phase == jobQueued:
 		return "queued"
-	case !job.run.isFinished():
+	case job.phase == jobRunning:
 		return "running"
+	case job.started.IsZero():
+		return "stopped" // over without starting: stopped in the queue
 	default:
 		return "finished"
 	}
@@ -487,6 +508,7 @@ func (h *Handlers) apiView(detail *storage.SessionDetail, turn int, requestID st
 
 	q := &h.api
 	q.mu.Lock()
+	q.pruneLocked() // reads forget the old requests too, not only a new POST
 	var snap *jobSnap
 	pick := func(job *apiJob) {
 		if job != nil {
@@ -630,16 +652,16 @@ func (h *Handlers) viewJob(v apiResearch, saved []storage.TurnMessage, s jobSnap
 	if !job.ended.IsZero() {
 		v.FinishedAt = localTime(job.ended)
 	}
-	switch {
-	case s.status == "failed":
+	switch s.status {
+	case "failed":
 		v.Status = "failed"
 		v.Error = &apiError{Code: "not_started", Message: job.failure}
 		return v
-	case job.run == nil: // stopped in the queue, and its row could not be saved
+	case "stopped": // stopped in the queue, and its row could not be saved
 		v.Status = "stopped"
 		return v
 	}
-	if unsaved := jobUnsaved(&job); unsaved != nil {
+	if unsaved := job.unsaved; unsaved != nil {
 		// The archive refused the answer: it is given from memory, and said.
 		h.fillSaved(&v, *unsaved)
 		v.CreatedAt = localTime(job.created)
@@ -653,7 +675,7 @@ func (h *Handlers) viewJob(v apiResearch, saved []storage.TurnMessage, s jobSnap
 		v.Status = "stopped"
 		return v
 	}
-	_, failure, _ := job.run.state()
+	failure := job.runFailure
 	v.Status = "failed"
 	if failure == "" {
 		failure = "the research ended without an answer"
@@ -693,18 +715,6 @@ func savedError(msg storage.TurnMessage) string {
 	}
 	_ = json.Unmarshal(msg.Meta, &meta)
 	return meta.Error
-}
-
-// jobUnsaved is the answer of a job that the archive refused: from the job once it
-// has ended, from its search in the moment before.
-func jobUnsaved(job *apiJob) *storage.TurnMessage {
-	if job.unsaved != nil {
-		return job.unsaved
-	}
-	if job.run != nil {
-		return job.run.unsavedRow()
-	}
-	return nil
 }
 
 // localTime gives every time of the API in the machine's zone, as the pages read
@@ -840,7 +850,7 @@ func (h *Handlers) apiStop(w http.ResponseWriter, id string) {
 					break
 				}
 			}
-			job.stopped, job.ended = true, time.Now()
+			job.stopped, job.ended, job.phase = true, time.Now(), jobOver
 			// The request was accepted: its row says how it ended (spec 0.4.4 R06),
 			// written under the lock so no other question takes its turn. If the
 			// archive refuses it, the outcome stays in memory.

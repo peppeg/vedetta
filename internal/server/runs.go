@@ -154,11 +154,14 @@ type runRegistry struct {
 
 	mu        sync.Mutex
 	bySession map[string]*searchRun
+	// retention is runRetention; tests shorten it (spec 0.4.4 R07). Read when a
+	// search finishes.
+	retention time.Duration
 }
 
 func newRunRegistry() *runRegistry {
 	base, stop := context.WithCancel(context.Background())
-	return &runRegistry{base: base, stop: stop, bySession: make(map[string]*searchRun)}
+	return &runRegistry{base: base, stop: stop, bySession: make(map[string]*searchRun), retention: runRetention}
 }
 
 // start launches exec in the background, or returns nil when a search of the session is
@@ -246,7 +249,10 @@ func (reg *runRegistry) finish(run *searchRun) {
 	run.mu.Unlock()
 	close(run.done)
 
-	time.AfterFunc(runRetention, func() {
+	reg.mu.Lock()
+	keep := reg.retention
+	reg.mu.Unlock()
+	time.AfterFunc(keep, func() {
 		reg.mu.Lock()
 		defer reg.mu.Unlock()
 		for id, r := range reg.bySession {

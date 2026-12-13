@@ -132,6 +132,9 @@ func markSaved(done map[string]interface{}, s *turnSave, err error, row storage.
 	done["saved"] = err == nil
 	if err != nil {
 		_ = emit(notSavedWarning(lang))
+		// The API gives the answer and its data, not the reasoning or the sources:
+		// kept for 24 hours, the row weighs as the answer (spec 0.4.4 R07).
+		row.Thinking, row.Sources = "", nil
 		row.SessionID, row.Role, row.Query, row.RequestID = s.params.SessionID, "assistant", strings.TrimSpace(s.params.Query), s.params.RequestID
 		if row.CreatedAt.IsZero() {
 			row.CreatedAt = time.Now().UTC()
