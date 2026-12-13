@@ -9,12 +9,15 @@ package agent
 //
 // Their addresses are in the calls saved with each answer; their text comes from
 // the cache, where reading them again costs nothing. A page no longer in the cache
-// does not count. The text is the page as the cache holds it: a page that was cut
-// in its turn because it did not fit counts whole here.
+// does not count. Of the copy in the cache counts only what the model had in its
+// turn (spec 0.4.4 R01): the beginning saved with the answer, if the copy still
+// begins with it; not the rest of a page cut because it did not fit, nor a copy read
+// again since.
 
 import (
 	"encoding/json"
 	"strings"
+	"time"
 
 	"vedetta/internal/cache"
 	"vedetta/internal/reader"
@@ -27,14 +30,18 @@ type sessionPage struct {
 	Text       string       // what counts as seen for the checks: "" when nothing does (spec 0.4.4 R03)
 	Dates      reader.Dates // the dates the page declares
 	cached     string       // the text in the cache
+	fetched    time.Time    // when the copy in the cache was read
 }
 
 // sessionPages returns the pages the earlier answers read that are still in the
-// cache, oldest first and each once, and how many are gone. All of them are listed
-// for the model; the text of one counts as seen only when an answer that read it
-// can say what the model had (spec 0.4.4 R03).
-func sessionPages(history []storage.TurnMessage, cacheSess *cache.Session) (pages []sessionPage, gone int) {
+// cache, oldest first and each once, how many are gone, and how many count for
+// nothing because the copy in the cache is not the one the model had. All of them
+// are listed for the model; the text of one counts as seen only when an answer
+// that read it can say what the model had (spec 0.4.4 R01, R03). Read in more
+// turns, a page counts for the longest text the model had.
+func sessionPages(history []storage.TurnMessage, cacheSess *cache.Session) (pages []sessionPage, gone, changed int) {
 	at := make(map[string]int) // by normalizeLinkURL: its place in pages, -1 when gone
+	differs := make(map[int]bool)
 	for _, m := range history {
 		var meta AnswerMeta
 		if len(m.Meta) == 0 || json.Unmarshal(m.Meta, &meta) != nil || meta.Loop == nil {
@@ -44,6 +51,10 @@ func sessionPages(history []storage.TurnMessage, cacheSess *cache.Session) (page
 		// none of this answer's pages is evidence. They stay listed, as before.
 		known := meta.Loop.PagesRemoved == 0 || len(meta.Loop.RemovedPages) > 0
 		removed := removedPages(meta.Loop)
+		records := make(map[string]*PageRead, len(meta.Loop.Pages))
+		for i := range meta.Loop.Pages {
+			records[normalizeLinkURL(meta.Loop.Pages[i].URL)] = &meta.Loop.Pages[i]
+		}
 		for _, c := range meta.Loop.CallsDetail {
 			key := normalizeLinkURL(c.URL)
 			if c.Tool != "read" || c.Result != "ok" || key == "" || removed[key] {
@@ -61,16 +72,49 @@ func sessionPages(history []storage.TurnMessage, cacheSess *cache.Session) (page
 				if title == "" {
 					title = c.URL
 				}
-				pages = append(pages, sessionPage{URL: c.URL, Title: title, Dates: doc.Dates(), cached: doc.Content})
+				pages = append(pages, sessionPage{URL: c.URL, Title: title, Dates: doc.Dates(), cached: doc.Content, fetched: doc.ExtractedAt})
 				i = len(pages) - 1
 				at[key] = i
 			}
-			if i >= 0 && known {
-				pages[i].Text = pages[i].cached
+			if i < 0 || !known {
+				continue
+			}
+			text, ok := givenText(&pages[i], records[key], meta.Loop, m.CreatedAt)
+			if !ok {
+				differs[i] = true
+			}
+			if len(text) > len(pages[i].Text) {
+				pages[i].Text = text
 			}
 		}
 	}
-	return pages, gone
+	for i := range differs {
+		if pages[i].Text == "" {
+			changed++
+		}
+	}
+	return pages, gone, changed
+}
+
+// givenText is what of the copy in the cache the model had, by one answer that
+// read the page: "" when it cannot be said. ok is false when the copy is not the
+// one the model had.
+func givenText(p *sessionPage, rec *PageRead, loop *LoopStats, answeredAt time.Time) (text string, ok bool) {
+	switch {
+	case rec != nil && rec.GivenSHA256 != "": // saved since 0.4.4
+		if rec.GivenBytes <= len(p.cached) && textSHA256(p.cached[:rec.GivenBytes]) == rec.GivenSHA256 {
+			return p.cached[:rec.GivenBytes], true
+		}
+		return "", false
+	case loop.Pages == nil && loop.PagesPartial > 0:
+		// Saved before 3/12/2026, with pages cut: which ones is not known.
+		return "", true
+	case rec != nil && rec.Partial: // the model had a part of it, and which is not known
+		return "", true
+	case !p.fetched.IsZero() && !answeredAt.IsZero() && p.fetched.After(answeredAt):
+		return "", false // read again after the answer: not the copy the model had
+	}
+	return p.cached, true
 }
 
 // pagesReadBefore are the addresses of the pages the earlier answers read, by

@@ -180,6 +180,9 @@ type LoopStats struct {
 	// seen text for the checks and listed to the model, and those gone (Piano dopo audit 4.4).
 	SessionPages     int `json:"session_pages,omitempty"`
 	SessionPagesGone int `json:"session_pages_gone,omitempty"`
+	// Earlier pages whose copy in the cache is not the one the model had: listed, not
+	// counted as seen (spec 0.4.4 R01).
+	SessionPagesChanged int `json:"session_pages_changed,omitempty"`
 	// Pages the answer cites that the model read in an earlier turn and not again in
 	// this one: among LinksUnread, because this turn did not read them.
 	PagesCitedBefore int `json:"pages_cited_before,omitempty"`
@@ -466,9 +469,9 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 	}
 	l.before = pagesReadBefore(history)
 	if e.deepLoopSessionPages {
-		l.earlier, l.stats.SessionPagesGone = sessionPages(history, cacheSess)
+		l.earlier, l.stats.SessionPagesGone, l.stats.SessionPagesChanged = sessionPages(history, cacheSess)
 		l.stats.SessionPages = len(l.earlier)
-		log.Printf("[deeploop] session=%s earlier pages of the session: %d in the cache, %d gone", params.SessionID, l.stats.SessionPages, l.stats.SessionPagesGone)
+		log.Printf("[deeploop] session=%s earlier pages of the session: %d in the cache, %d gone, %d changed", params.SessionID, l.stats.SessionPages, l.stats.SessionPagesGone, l.stats.SessionPagesChanged)
 	}
 	messages = append(messages, llm.Message{Role: "user", Content: earlierPagesNote(l.earlier, e.pageDates) + query})
 

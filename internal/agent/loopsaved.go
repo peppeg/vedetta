@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"time"
 )
@@ -23,6 +25,11 @@ type PageRead struct {
 	// more than loopMemoryAge before the research, and the model was told so.
 	ReadAt     string `json:"read_at,omitempty"`
 	FromMemory bool   `json:"from_memory,omitempty"`
+	// What of the page's text went to the model: its first GivenBytes bytes, and
+	// their SHA-256 in hex. A follow-up counts as seen only that text, and only if
+	// the copy in the cache still begins with it (spec 0.4.4 R01).
+	GivenBytes  int    `json:"given_bytes,omitempty"`
+	GivenSHA256 string `json:"given_sha256,omitempty"`
 }
 
 // PageUnreadable is a page the model asked to read that did not open.
@@ -45,7 +52,8 @@ func (l *deepLoop) pagesRead() (read, removed []PageRead) {
 }
 
 func pageReadOf(p *loopPage) PageRead {
-	out := PageRead{URL: p.URL, Title: p.Title, Partial: p.Partial, FileDate: p.Dates.File, FromMemory: !p.ReadOn.IsZero()}
+	out := PageRead{URL: p.URL, Title: p.Title, Partial: p.Partial, FileDate: p.Dates.File, FromMemory: !p.ReadOn.IsZero(),
+		GivenBytes: len(p.Text), GivenSHA256: textSHA256(p.Text)}
 	if !p.Dates.Published.IsZero() {
 		out.Published = p.Dates.Published.Format(time.DateOnly)
 	}
@@ -56,6 +64,11 @@ func pageReadOf(p *loopPage) PageRead {
 		out.ReadAt = p.Fetched.Local().Format(time.RFC3339)
 	}
 	return out
+}
+
+func textSHA256(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
 }
 
 // shortReason keeps the reason a page did not open to one short line: an error

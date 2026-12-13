@@ -52,17 +52,17 @@ func earlierTurn(t *testing.T) (*mockReader, *cache.Cache, []storage.TurnMessage
 
 func TestSessionPages(t *testing.T) {
 	_, c, history := earlierTurn(t)
-	pages, gone := sessionPages(history, c.Session())
+	pages, gone, _ := sessionPages(history, c.Session())
 	if len(pages) != 1 || pages[0].URL != earlierURL || pages[0].Title != "Il ponte Alfa" || !strings.Contains(pages[0].Text, "1.234 metri") {
 		t.Fatalf("want the one page still in the cache, got %+v", pages)
 	}
 	if gone != 1 {
 		t.Errorf("gone = %d, want 1: the page no longer in the cache does not count, and is counted as gone", gone)
 	}
-	if pages, gone := sessionPages(history, nil); len(pages) != 0 || gone != 2 {
+	if pages, gone, _ := sessionPages(history, nil); len(pages) != 0 || gone != 2 {
 		t.Errorf("without a cache no page comes back: %d pages, %d gone", len(pages), gone)
 	}
-	if pages, gone := sessionPages(nil, c.Session()); len(pages) != 0 || gone != 0 {
+	if pages, gone, _ := sessionPages(nil, c.Session()); len(pages) != 0 || gone != 0 {
 		t.Errorf("a first question has no earlier pages: %d pages, %d gone", len(pages), gone)
 	}
 }

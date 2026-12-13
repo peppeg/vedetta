@@ -224,7 +224,7 @@ func TestFollowUp_RemovedPages(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			history := historyOfAll(t, tc.loops...)
-			pages, _ := sessionPages(history, cs)
+			pages, _, _ := sessionPages(history, cs)
 			listed, evidence := listedAndEvidence(pages)
 			if strings.Join(listed, " ") != strings.Join(tc.listed, " ") || strings.Join(evidence, " ") != strings.Join(tc.evidence, " ") {
 				t.Errorf("earlier pages: listed %v, evidence %v; want %v, %v", listed, evidence, tc.listed, tc.evidence)
