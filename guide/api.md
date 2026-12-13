@@ -134,7 +134,7 @@ The other fields of a research: `request_id`, `turn`, `turns` (turns saved in th
 | `provenance` | `researched` (the answer cites pages the model read), `parametric` (it cites none: it rests on previews and on what the model knows), `partial`, `degraded` (the model failed at some step) |
 | `partial` | the research was cut short (a stop, a limit): the answer may be incomplete |
 | `pages_read` | the pages the model read, in order: `n` (its number in the notes), `url`, `title`, `published` and `modified` (the dates the page declares, as `YYYY-MM-DD`; absent when it declares none), `file_date` (the dates are a PDF file's, not always the document's), `partial` (only a part was read), `read_at`, `from_memory` (Vedetta's copy of the page, read earlier) |
-| `pages_removed` | pages read and then taken out, because the conversation grew too long |
+| `pages_removed` | pages read and then taken out, because the conversation grew too long: the model wrote without them, so they are not in `pages_read` and their links are not `read` |
 | `pages_unreadable` | pages the model asked for that did not open: `url`, `reason` |
 | `links` | each link of the answer, once, with its `state` (below) |
 | `checks` | the checks: `quotes` (`done`, or why there are no quotes), `sentences` and `sentences_quoted` (sentences asked for a quote, and those whose quote was found on a page read), `numbers_checked`, `numbers_missing` (`sentence`, `numbers` found nowhere the model saw), `names_missing` (names added after the review and found nowhere: `sentence`, `names`, `near`, spellings close to each name seen in the sources), `sent_back` (sentences the review sent back to the model) |
@@ -143,7 +143,7 @@ The other fields of a research: `request_id`, `turn`, `turns` (turns saved in th
 
 The states of a link:
 
-- `read`: the model read the page in this research;
+- `read`: the model read the page in this research, and had it when it wrote;
 - `checked`: the model did not read it; Vedetta opened it, and it says what the sentences
   citing it say;
 - `partial`: it says it only in part;

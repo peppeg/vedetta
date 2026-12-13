@@ -23,35 +23,51 @@ import (
 
 // sessionPage is a page read in an earlier turn of the session.
 type sessionPage struct {
-	URL, Title, Text string
-	Dates            reader.Dates // the dates the page declares
+	URL, Title string
+	Text       string       // what counts as seen for the checks: "" when nothing does (spec 0.4.4 R03)
+	Dates      reader.Dates // the dates the page declares
+	cached     string       // the text in the cache
 }
 
 // sessionPages returns the pages the earlier answers read that are still in the
-// cache, oldest first and each once, and how many are gone.
+// cache, oldest first and each once, and how many are gone. All of them are listed
+// for the model; the text of one counts as seen only when an answer that read it
+// can say what the model had (spec 0.4.4 R03).
 func sessionPages(history []storage.TurnMessage, cacheSess *cache.Session) (pages []sessionPage, gone int) {
-	seen := make(map[string]bool)
+	at := make(map[string]int) // by normalizeLinkURL: its place in pages, -1 when gone
 	for _, m := range history {
 		var meta AnswerMeta
 		if len(m.Meta) == 0 || json.Unmarshal(m.Meta, &meta) != nil || meta.Loop == nil {
 			continue
 		}
+		// Saved before 3/12/2026 with pages taken out: which ones is not known, so
+		// none of this answer's pages is evidence. They stay listed, as before.
+		known := meta.Loop.PagesRemoved == 0 || len(meta.Loop.RemovedPages) > 0
+		removed := removedPages(meta.Loop)
 		for _, c := range meta.Loop.CallsDetail {
 			key := normalizeLinkURL(c.URL)
-			if c.Tool != "read" || c.Result != "ok" || key == "" || seen[key] {
+			if c.Tool != "read" || c.Result != "ok" || key == "" || removed[key] {
 				continue
 			}
-			seen[key] = true
-			doc, ok := cacheSess.Page(c.URL)
-			if status, _ := classifyRead(doc, nil); !ok || status != readOK {
-				gone++
-				continue
+			i, listed := at[key]
+			if !listed {
+				doc, ok := cacheSess.Page(c.URL)
+				if status, _ := classifyRead(doc, nil); !ok || status != readOK {
+					gone++
+					at[key] = -1
+					continue
+				}
+				title := oneLine(doc.Title)
+				if title == "" {
+					title = c.URL
+				}
+				pages = append(pages, sessionPage{URL: c.URL, Title: title, Dates: doc.Dates(), cached: doc.Content})
+				i = len(pages) - 1
+				at[key] = i
 			}
-			title := oneLine(doc.Title)
-			if title == "" {
-				title = c.URL
+			if i >= 0 && known {
+				pages[i].Text = pages[i].cached
 			}
-			pages = append(pages, sessionPage{URL: c.URL, Title: title, Text: doc.Content, Dates: doc.Dates()})
 		}
 	}
 	return pages, gone
@@ -68,11 +84,22 @@ func pagesReadBefore(history []storage.TurnMessage) map[string]string {
 		if len(m.Meta) == 0 || json.Unmarshal(m.Meta, &meta) != nil || meta.Loop == nil {
 			continue
 		}
+		removed := removedPages(meta.Loop)
 		for _, c := range meta.Loop.CallsDetail {
-			if key := normalizeLinkURL(c.URL); c.Tool == "read" && c.Result == "ok" && key != "" && out[key] == "" {
+			if key := normalizeLinkURL(c.URL); c.Tool == "read" && c.Result == "ok" && key != "" && out[key] == "" && !removed[key] {
 				out[key] = c.URL
 			}
 		}
+	}
+	return out
+}
+
+// removedPages are the pages an answer took out, by normalizeLinkURL. Saved since
+// 3/12/2026; before 0.4.4 their read call still said "ok" (spec 0.4.4 R03).
+func removedPages(loop *LoopStats) map[string]bool {
+	out := make(map[string]bool, len(loop.RemovedPages))
+	for _, p := range loop.RemovedPages {
+		out[normalizeLinkURL(p.URL)] = true
 	}
 	return out
 }

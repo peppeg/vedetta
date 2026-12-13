@@ -448,3 +448,23 @@ func TestAPIv1_AccessCode(t *testing.T) {
 		t.Fatalf("other site: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// Spec 0.4.4 R03, test 5: through the API, the link to a page taken out has the
+// state of the link check, as on the page, and the page is in pages_removed.
+func TestAPIv1_RemovedPageLink(t *testing.T) {
+	const read, out = "https://a.test/read", "https://a.test/taken-out"
+	meta, _ := json.Marshal(agent.AnswerMeta{Loop: &agent.LoopStats{
+		PagesRead: 1, PagesRemoved: 1,
+		Pages:        []agent.PageRead{{N: 1, URL: read}},
+		RemovedPages: []agent.PageRead{{URL: out}},
+		LinkStates:   map[string]string{out: "checked"},
+	}})
+	res := apiResultOf(storage.TurnMessage{Content: "From [one](" + read + ") and [two](" + out + ").", Meta: meta})
+	want := []agent.ResearchLink{{URL: read, State: "read"}, {URL: out, State: "checked"}}
+	if len(res.Links) != 2 || res.Links[0] != want[0] || res.Links[1] != want[1] {
+		t.Errorf("links = %+v, want %+v", res.Links, want)
+	}
+	if len(res.PagesRemoved) != 1 || res.PagesRemoved[0].URL != out || len(res.PagesRead) != 1 {
+		t.Errorf("pages read %+v, removed %+v", res.PagesRead, res.PagesRemoved)
+	}
+}

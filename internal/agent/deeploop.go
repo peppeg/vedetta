@@ -117,7 +117,7 @@ type loopCall struct {
 	Lang   string `json:"lang,omitempty"`
 	URL    string `json:"url,omitempty"`
 	Fresh  bool   `json:"fresh,omitempty"` // read now, not from Vedetta's memory (map R2b)
-	Result string `json:"result"`          // ok, repeated, empty, unreadable, no_room, budget, error
+	Result string `json:"result"`          // ok, repeated, empty, unreadable, no_room, budget, error; removed: read, then taken out (makeRoom)
 }
 
 // LoopStats is what the Deep a ciclo did, saved with the answer.
@@ -258,11 +258,13 @@ type deepLoop struct {
 	stats      LoopStats
 	limit      int               // the conversation the research may grow to, in bytes (loopContextLimit)
 	readCalls  map[string]string // tool call id -> page key, of the pages in the conversation (makeRoom)
+	readCallAt map[string]int    // tool call id -> its place in stats.CallsDetail: a page taken out is "removed" there
 	removed    []*loopPage       // pages taken out after a refusal: they did not fit
 	roomTries  int               // refusals answered by taking pages out
 	room       int               // characters left in the conversation, updated before each call
 	seen       []string          // addresses written inside pages read and previews
 	seenSet    map[string]bool   // by normalizeLinkURL
+	seenLog    []seenSource      // where seen came from, in order: rebuilt without a page taken out
 	linked     int               // sources and seen addresses the link check knows
 	checked    map[string]bool   // links Vedetta opened, by normalizeLinkURL: held or not
 	seenTexts  []string          // pages read and previews: the evidence of the numbers check
@@ -314,14 +316,50 @@ func (l *deepLoop) readEver(key string) bool {
 // noteSeenURLs records the addresses written in a text the model was shown: a link
 // to one of them points to something the model saw in a source.
 func (l *deepLoop) noteSeenURLs(text string) {
+	l.noteSeenFrom("", text)
+}
+
+// seenSource is one text whose addresses the model saw (page: the key of the page
+// read that holds it; "" for a preview), or one link the check held.
+type seenSource struct {
+	page, text, link string
+}
+
+// noteSeenFrom records the addresses of a text, and where they come from.
+func (l *deepLoop) noteSeenFrom(page, text string) {
+	l.seenLog = append(l.seenLog, seenSource{page: page, text: text})
+	l.addSeenIn(text)
+}
+
+func (l *deepLoop) addSeenIn(text string) {
 	for _, u := range addressesInText(text) {
-		k := normalizeLinkURL(u)
-		if k == "" || l.seenSet[k] {
-			continue
-		}
-		l.seenSet[k] = true
-		l.seen = append(l.seen, u)
+		l.addSeen(u)
 	}
+}
+
+func (l *deepLoop) addSeen(u string) {
+	k := normalizeLinkURL(u)
+	if k == "" || l.seenSet[k] {
+		return
+	}
+	l.seenSet[k] = true
+	l.seen = append(l.seen, u)
+}
+
+// rebuildSeen counts again the addresses seen, in their order, without the pages
+// taken out (spec 0.4.4 R03): an address written only in one of them was never
+// seen by the model that writes; one also in another source stays.
+func (l *deepLoop) rebuildSeen() {
+	l.seen, l.seenSet = nil, make(map[string]bool)
+	for _, s := range l.seenLog {
+		switch {
+		case s.link != "":
+			l.addSeen(s.link)
+		case s.page == "" || l.pages[s.page] != nil:
+			l.addSeenIn(s.text)
+		}
+	}
+	l.linked = -1 // the link check learns the new list at the next commit
 }
 
 func (l *deepLoop) step(step, msg string) {
@@ -390,7 +428,8 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 		defaultMaxResults: e.maxResults, maxCalls: e.deepLoopMaxCalls, effort: e.deepEffort,
 		cats: []string{"general"}, rep: search.NewReport(), reranker: e.reranker,
 		sourceSeen: make(map[string]bool), pages: make(map[string]*loopPage), done: make(map[string]bool), unreadable: make(map[string]string), seenSet: make(map[string]bool),
-		checked: make(map[string]bool), verified: make(map[string]string), holding: e.deepLoopReview,
+		readCallAt: make(map[string]int),
+		checked:    make(map[string]bool), verified: make(map[string]string), holding: e.deepLoopReview,
 		started: time.Now(), grantOn: e.deepLoopGrant.Load(),
 		pushOn: e.deepLoopPush.Load(), reviewLinesOn: e.deepLoopReviewLines.Load(), papers: e.PapersSearch(),
 		citedTexts: make(map[string]string), citedVerdicts: make(map[string]string), readCalls: make(map[string]string),
@@ -771,7 +810,7 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 		anchorTexts[k] = anchorSource{text: t, basis: "verified"}
 	}
 	for _, p := range l.earlier {
-		if k := normalizeLinkURL(p.URL); anchorTexts[k].text == "" {
+		if k := normalizeLinkURL(p.URL); p.Text != "" && anchorTexts[k].text == "" {
 			anchorTexts[k] = anchorSource{text: p.Text, basis: "page"}
 		}
 	}
@@ -1199,6 +1238,7 @@ func (l *deepLoop) runTool(ctx context.Context, call llm.ToolCall, closed bool) 
 		out := l.read(ctx, &c)
 		if c.Result == "ok" {
 			l.readCalls[call.ID] = normalizeLinkURL(c.URL)
+			l.readCallAt[call.ID] = len(l.stats.CallsDetail) // the deferred append puts c there
 		}
 		return out
 	default:
@@ -1499,7 +1539,7 @@ func (l *deepLoop) read(ctx context.Context, c *loopCall) string {
 		log.Printf("[deeploop] session=%s read url=%s partial chars=%d of %d", l.params.SessionID, c.URL, len(page.Text), len(doc.Content))
 		head += "This page is too long for this conversation: you have only its beginning. What you need may be in the rest: look for it in another source, and say so if you could not find it.\n"
 	}
-	l.noteSeenURLs(page.Text)
+	l.noteSeenFrom(norm, page.Text)
 	l.seenTexts = append(l.seenTexts, title+"\n"+page.Text)
 	l.pages[norm] = page
 	l.pageOrder = append(l.pageOrder, norm)
@@ -1677,6 +1717,11 @@ func (l *deepLoop) makeRoom(messages []llm.Message) int {
 		}
 		messages[i].Content = pageRemovedLine
 		l.removePage(l.readCalls[messages[i].ToolCallID])
+		if at, ok := l.readCallAt[messages[i].ToolCallID]; ok && at < len(l.stats.CallsDetail) {
+			// Not a page read, in any path: the page opened again, the follow-ups,
+			// the API (spec 0.4.4 R03).
+			l.stats.CallsDetail[at].Result = "removed"
+		}
 		delete(l.readCalls, messages[i].ToolCallID)
 		removed++
 	}
@@ -1708,6 +1753,7 @@ func (l *deepLoop) removePage(key string) {
 	}
 	l.removed = append(l.removed, p)
 	l.stats.PagesRemoved++
+	l.rebuildSeen()
 }
 
 // bibliography lists the pages read, in reading order, and then the pages
@@ -2063,9 +2109,9 @@ func (l *deepLoop) verifyLink(raw, text string) bool {
 	if held {
 		l.verified[k] = doc.Title + "\n" + doc.Content
 	}
-	if held && !l.seenSet[k] {
-		l.seenSet[k] = true
-		l.seen = append(l.seen, raw)
+	if held {
+		l.seenLog = append(l.seenLog, seenSource{link: raw})
+		l.addSeen(raw)
 	}
 	return held
 }

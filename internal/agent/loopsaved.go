@@ -89,18 +89,16 @@ type ResearchLink struct {
 const LinkRead = "read"
 
 // ResearchLinks lists the links of answer, each once, in their order: read when the
-// model read the page in this research (or read it and it was taken out), else
-// the state the link check gave it, else unread. ok is false for an answer saved
-// before the pages were saved as data: then nothing can be said.
+// model read the page in this research, else the state the link check gave it, else
+// unread. A page read and then taken out is not read: the model wrote without it,
+// and its link has the state the page shows (spec 0.4.4 R03). ok is false for an
+// answer saved before the pages were saved as data: then nothing can be said.
 func ResearchLinks(answer string, loop *LoopStats) (links []ResearchLink, ok bool) {
 	if loop == nil || (loop.Pages == nil && loop.RemovedPages == nil && loop.PagesRead > 0) {
 		return nil, false
 	}
 	read := map[string]bool{}
 	for _, p := range loop.Pages {
-		read[normalizeLinkURL(p.URL)] = true
-	}
-	for _, p := range loop.RemovedPages {
 		read[normalizeLinkURL(p.URL)] = true
 	}
 	seen := map[string]bool{}

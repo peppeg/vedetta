@@ -2303,9 +2303,11 @@ async function openSession(id, noPush) {
     if (tr.loopAnswer && tr.provenance === 'grounded') tr.provenance = 'researched';
     if (m.thinking) { addThinking(tr, m.thinking); tr.thinkEl.classList.add('clamp'); tr.thinkEl = null }
     if (loop && Array.isArray(loop.calls_detail)) {
+      // a page taken out is not a page read (0.4.4): saved "removed", or, before, listed in removed_pages
+      const removed = new Set((Array.isArray(loop.removed_pages) ? loop.removed_pages : []).map(p => normURL(p.url || '')));
       loop.calls_detail.forEach(c => {
         if (c.tool === 'search' && c.query) { tr.searches++; procItem(tr, 'search', searchChip(c.query)) }
-        if (c.tool === 'read' && c.result === 'ok' && c.url && !tr.read.has(normURL(c.url))) { tr.read.add(normURL(c.url)); tr.reads++; procItem(tr, 'read', readChip(c.url, '')) }
+        if (c.tool === 'read' && c.result === 'ok' && c.url && !removed.has(normURL(c.url)) && !tr.read.has(normURL(c.url))) { tr.read.add(normURL(c.url)); tr.reads++; procItem(tr, 'read', readChip(c.url, '')) }
       });
       if (loop.reviewed) procItem(tr, 'check', `<div class="stepline">${esc((loop.review_items || []).length + ' ' + t('sent_back'))}</div>`);
     } else if (Array.isArray(m.subqueries)) {

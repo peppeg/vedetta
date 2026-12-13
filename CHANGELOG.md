@@ -16,6 +16,9 @@
   keeps its own number. The model does not get it: it takes none of the earlier turns it sees.
   The answer is saved before Vedetta says it is done; if the archive refuses it, the page says
   so and the API gives it from memory (`error.code` `not_saved`).
+- **A page taken out because the conversation grew too long** no longer counts as read
+  anywhere: not when the search is reopened, not in the follow-up questions, not in the API.
+  The addresses written only in it no longer count as seen by the model.
 - **The note on the backup search service** says why it was used: when the main service found
   nothing, it no longer says the main service "did not always answer".
 - **Names sent back:** when a page the model read writes a name almost the same ("Besidotech",

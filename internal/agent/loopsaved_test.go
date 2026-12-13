@@ -62,14 +62,14 @@ func TestResearchLinks(t *testing.T) {
 		PagesRead:    1,
 		Pages:        []PageRead{{N: 1, URL: "https://a.test/read"}},
 		RemovedPages: []PageRead{{URL: "https://a.test/taken-out"}},
-		LinkStates:   map[string]string{"https://a.test/checked": "checked", "https://a.test/home": "address"},
+		LinkStates:   map[string]string{"https://a.test/checked": "checked", "https://a.test/home": "address", "https://a.test/taken-out": "partial"},
 	}
 	answer := "One [x](https://a.test/read), two [y](https://a.test/checked) and [x again](https://a.test/read/), " +
 		"three [z](https://a.test/never), four [w](https://a.test/taken-out), five [https://a.test/home]."
 	links, ok := ResearchLinks(answer, loop)
 	want := []ResearchLink{
 		{"https://a.test/read", "read"}, {"https://a.test/checked", "checked"}, {"https://a.test/never", "unread"},
-		{"https://a.test/taken-out", "read"}, {"https://a.test/home", "address"},
+		{"https://a.test/taken-out", "partial"}, {"https://a.test/home", "address"}, // taken out: the link check's state (spec 0.4.4 R03)
 	}
 	if !ok || len(links) != len(want) {
 		t.Fatalf("links = %+v, %t", links, ok)
