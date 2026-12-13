@@ -81,7 +81,7 @@ func (e *Engine) ExecuteDeepPath(ctx context.Context, params SearchParams, emit 
 		} else {
 			detail, sErr := e.storage.GetSession(params.SessionID)
 			if sErr == nil && detail != nil {
-				history = detail.Messages
+				history = modelHistory(detail.Messages)
 				_ = safeEmit(Event{
 					Type: EventSession,
 					Data: map[string]string{"session_id": detail.ID, "title": detail.Title},
@@ -101,15 +101,42 @@ func (e *Engine) ExecuteDeepPath(ctx context.Context, params SearchParams, emit 
 	// Resolve the answer language now that the session is known (UI locale != answer language).
 	e.resolveAnswerLanguage(&params)
 
+	// The row of this turn (spec 0.4.4 R05): the paths that answer write it before
+	// "done"; when they end in an error without writing it, it is written here,
+	// before the error reaches whoever asked.
+	saver := &turnSave{store: e.storage, params: params}
+	ctx = withTurnSave(ctx, saver)
+
+	var err error
 	if e.deepThought.Load() {
-		return e.answerDeepThought(ctx, params, safeEmit)
+		err = e.answerDeepThought(ctx, params, safeEmit)
+	} else {
+		err = e.executeDeepLoop(ctx, params, safeEmit, sp, cr, llmClient, cacheSess, history, trouble)
+		if errors.Is(err, errLoopUnsupported) {
+			// A server that refuses tools cannot run the research: said in words, no fallback.
+			err = errors.New(StepMessage(params.UILanguage, "error_tools_required"))
+		}
 	}
-	err := e.executeDeepLoop(ctx, params, safeEmit, sp, cr, llmClient, cacheSess, history, trouble)
-	if errors.Is(err, errLoopUnsupported) {
-		// A server that refuses tools cannot run the research: said in words, no fallback.
-		return errors.New(StepMessage(params.UILanguage, "error_tools_required"))
+	if err != nil && !saver.done() {
+		if saver.saveEnd(ctx, "", err.Error(), nil) != nil {
+			_ = safeEmit(notSavedWarning(params.UILanguage))
+		}
 	}
 	return err
+}
+
+// modelHistory is the conversation as the model gets it (spec 0.4.4 R05): the
+// turns with an answer. A turn that ended without one is shown to whoever reads,
+// with its outcome, but takes none of the model's four turns, sends no empty
+// answer and is no evidence.
+func modelHistory(rows []storage.TurnMessage) []storage.TurnMessage {
+	out := make([]storage.TurnMessage, 0, len(rows))
+	for _, m := range rows {
+		if m.Content != "" {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // errAnswerCut: the server stopped the answer at its length limit

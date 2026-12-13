@@ -371,6 +371,14 @@ var stepMessages = map[string]map[string]string{
 		"fr": "Réponse partielle : la recherche s'est arrêtée avant la fin.",
 		"es": "Respuesta parcial: la búsqueda se detuvo antes del final.",
 	},
+	// spec 0.4.4 R05: the archive refused the answer; it is still on the screen
+	"warning_not_saved": {
+		"it": "Risposta non salvata nell'archivio: copiala se ti serve.",
+		"en": "The answer was not saved in the archive: copy it if you need it.",
+		"de": "Die Antwort wurde nicht im Archiv gespeichert: kopiere sie, wenn du sie brauchst.",
+		"fr": "La réponse n'a pas été enregistrée dans l'archive : copie-la si tu en as besoin.",
+		"es": "La respuesta no se guardó en el archivo: cópiala si la necesitas.",
+	},
 	"warning_search_fallback": {
 		"it": "Il servizio di ricerca scelto ha avuto problemi: alcune ricerche sono passate a quello di riserva.",
 		"en": "The chosen search service had problems: some searches went to the backup one.",

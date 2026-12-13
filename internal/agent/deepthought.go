@@ -28,25 +28,28 @@ func (e *Engine) answerDeepThought(ctx context.Context, params SearchParams, emi
 
 	wait := time.NewTimer(deepThoughtTime)
 	defer wait.Stop()
+	saver := e.turnSaver(ctx, params)
 	select {
 	case <-wait.C:
 	case <-ctx.Done():
-		// The Stop, before the answer: nothing to save.
+		// The Stop, before the answer: the row says so, before the error.
 		errMsg := StepMessage(params.UILanguage, "error_no_answer")
+		if saver.saveEnd(ctx, "", errMsg, nil) != nil {
+			_ = emit(notSavedWarning(params.UILanguage))
+		}
 		_ = emit(Event{Type: EventError, Data: map[string]string{"error": errMsg}})
 		return fmt.Errorf("%s", errMsg)
 	}
 
 	answer := deepThoughtAnswer + notesStart + "\n\n---\n*" + StepMessage(params.AnswerLanguage, "deep_thought_note") + "*"
-	if e.storage != nil && params.SessionID != "" {
-		_ = e.storage.AddMessage(storage.TurnMessage{
-			SessionID: params.SessionID, Role: "assistant", Query: params.Query, Content: answer, Mode: params.Mode,
-		})
-	}
+	row := storage.TurnMessage{Content: answer, Mode: params.Mode, Outcome: storage.OutcomeDone}
+	saveErr := saver.save(row)
 	_ = emit(Event{Type: EventToken, Data: answer})
-	return emit(Event{Type: EventDone, Data: map[string]interface{}{
+	done := map[string]interface{}{
 		"session_id": params.SessionID, "status": "completed", "partial": false,
 		"provenance": "", // none of the words for a research fits
 		"loop_calls": 0,
-	}})
+	}
+	markSaved(done, saver, saveErr, row, emit, params.UILanguage)
+	return emit(Event{Type: EventDone, Data: done})
 }

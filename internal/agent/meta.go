@@ -57,6 +57,9 @@ type AnswerMeta struct {
 	// absent in older answers.
 	Language string `json:"language,omitempty"`
 	Model    string `json:"model,omitempty"`
+	// Error is why a turn ended without an answer (outcome failed, spec 0.4.4 R05):
+	// shown when the conversation is opened again, and given by the API.
+	Error string `json:"error,omitempty"`
 }
 
 // marshalAnswerMeta encodes meta for storage; a nil meta yields nil (stored as "{}").

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"vedetta/internal/agent"
+	"vedetta/internal/storage"
 )
 
 // A search outlives the connection that started it: a phone that switches its
@@ -35,6 +36,9 @@ type searchRun struct {
 	changed  chan struct{}
 	progress runProgress // read by /api/v1 (apiv1.go)
 	failure  string      // the first error the search gave
+	// unsaved is the row the archive refused (spec 0.4.4 R05): the API gives it
+	// from memory, since the archive does not have it.
+	unsaved *storage.TurnMessage
 }
 
 // runProgress is where a search is, from its events: the phase and the counts.
@@ -108,6 +112,13 @@ func (run *searchRun) since(from int) ([][]byte, bool, <-chan struct{}) {
 	return run.frames[from:len(run.frames):len(run.frames)], run.finished, run.changed
 }
 
+// unsavedRow is the row the archive refused, if any.
+func (run *searchRun) unsavedRow() *storage.TurnMessage {
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	return run.unsaved
+}
+
 func (run *searchRun) isFinished() bool {
 	run.mu.Lock()
 	defer run.mu.Unlock()
@@ -162,6 +173,17 @@ func (reg *runRegistry) start(query, sessionID string, timeout time.Duration, ex
 	}
 
 	emit := func(ev agent.Event) error {
+		if ev.Type == agent.EventDone {
+			// The row a failed save could not write stays here, out of the stream.
+			if data, ok := ev.Data.(map[string]interface{}); ok {
+				if m, ok := data[agent.DoneUnsaved].(*storage.TurnMessage); ok {
+					run.mu.Lock()
+					run.unsaved = m
+					run.mu.Unlock()
+				}
+				delete(data, agent.DoneUnsaved)
+			}
+		}
 		frame, err := formatSSE(string(ev.Type), ev.Data)
 		if err != nil {
 			return err

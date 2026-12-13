@@ -9,6 +9,11 @@
   wait), while those of the page never wait. If the model does not answer, the program knows at
   once. On the page they have their own list, "API searches", under the Library, and they stay
   out of Recent and of the Library.
+- **A research that ends without an answer stays in the conversation**, with its question and
+  how it ended (failed, with why, or stopped), on the page and in the API, and the next question
+  keeps its own number. The model does not get it: it takes none of the earlier turns it sees.
+  The answer is saved before Vedetta says it is done; if the archive refuses it, the page says
+  so and the API gives it from memory (`error.code` `not_saved`).
 - **The note on the backup search service** says why it was used: when the main service found
   nothing, it no longer says the main service "did not always answer".
 - **Names sent back:** when a page the model read writes a name almost the same ("Besidotech",

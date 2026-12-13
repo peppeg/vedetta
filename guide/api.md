@@ -92,16 +92,19 @@ Without `turn` you get the last question of the conversation.
 |---|---|
 | `queued` | waiting; `queue_position` says where |
 | `running` | at work; `progress` says the phase (`starting`, `searching`, `reading`, `writing`, `checking`), the searches made and the pages asked for (`reads`; some may not open) |
-| `done` | finished: `result` has the answer |
+| `done` | finished: `result` has the answer. If the archive could not save it, `error.code` is `not_saved`: the answer is kept in memory for 24 hours, until Vedetta restarts |
 | `stopped` | stopped on request; `result` has what was written, or is `null` |
-| `failed` | `error` says why |
+| `failed` | finished without an answer; `error` says why |
 | `interrupted` | asked and never answered, and nobody is working on it: Vedetta was restarted |
 
 There is no percentage. How much work is left is decided by the model as it works, so a
 percentage would be invented. A research takes minutes, so reading the status every 15–30
 seconds is enough.
 
-The other fields of a research: `turn`, `turns` (answers saved in the conversation),
+A question that ends without an answer, failed or stopped, keeps its turn: the conversation
+saves it with how it ended, and the page shows it too.
+
+The other fields of a research: `turn`, `turns` (turns saved in the conversation),
 `question`, `origin` (`api`, or `page` for a search started from the page), `created_at`,
 `started_at`, `finished_at`.
 

@@ -442,16 +442,22 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 	partial := false
 	var answerMeta *AnswerMeta
 
+	// The row is written before "done" (spec 0.4.4 R05). This is the net for a
+	// research that ends another way (a panic): what it has is kept.
+	saver := e.turnSaver(ctx, params)
 	defer func() {
-		if e.storage != nil && params.SessionID != "" && (fullAnswer.Len() > 0 || fullThinking.Len() > 0) {
-			sourcesJSON, _ := json.Marshal(l.sources)
-			_ = e.storage.AddMessage(storage.TurnMessage{
-				SessionID: params.SessionID, Role: "assistant", Query: query,
-				Content: fullAnswer.String(), Thinking: fullThinking.String(),
-				Mode: "deep", Sources: sourcesJSON,
-				Meta: marshalAnswerMeta(answerMeta),
-			})
+		if saver.done() || (fullAnswer.Len() == 0 && fullThinking.Len() == 0) {
+			return
 		}
+		outcome := storage.OutcomePartial
+		if fullAnswer.Len() == 0 {
+			outcome = storage.OutcomeFailed
+		}
+		sourcesJSON, _ := json.Marshal(l.sources)
+		_ = saver.save(storage.TurnMessage{
+			Content: fullAnswer.String(), Thinking: fullThinking.String(),
+			Sources: sourcesJSON, Meta: marshalAnswerMeta(answerMeta), Outcome: outcome,
+		})
 	}()
 
 	l.step("planning", StepMessage(params.UILanguage, "loop_start"))
@@ -803,6 +809,14 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 		if !trouble.empty() {
 			errMsg = StepMessage(params.UILanguage, "error_llm_unavailable")
 		}
+		// The row says how it ended, with what was searched and read, before the error.
+		l.stats.Pages, l.stats.RemovedPages = l.pagesRead()
+		stats := l.stats
+		meta := &AnswerMeta{Version: answerMetaVersion, Loop: &stats, LLMTrouble: trouble.snapshot(),
+			SearchQueries: searches, EmptySearches: empty, Language: params.AnswerLanguage, Model: client.Model()}
+		if saver.saveEnd(ctx, fullThinking.String(), errMsg, meta) != nil {
+			_ = l.emit(notSavedWarning(params.UILanguage))
+		}
 		_ = l.emit(Event{Type: EventError, Data: map[string]string{"error": errMsg}})
 		return fmt.Errorf("%s", errMsg)
 	}
@@ -878,7 +892,13 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 	if l.stats.Quotes == "done" {
 		quotes = l.stats.QuoteItems
 	}
-	return l.emit(Event{Type: EventDone, Data: map[string]interface{}{
+	sourcesJSON, _ := json.Marshal(l.sources)
+	row := storage.TurnMessage{
+		Content: fullAnswer.String(), Thinking: fullThinking.String(),
+		Sources: sourcesJSON, Meta: marshalAnswerMeta(answerMeta), Outcome: answerOutcome(ctx, partial),
+	}
+	saveErr := saver.save(row)
+	done := map[string]interface{}{
 		"session_id":           params.SessionID,
 		"status":               "completed",
 		"partial":              partial,
@@ -891,7 +911,9 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 		"numbers_missing":      l.stats.NumbersMissing, // the interface marks these sentences (Piano dopo audit 4.2)
 		"quotes":               quotes,                 // where each sentence comes from (fase 6, the interface at work 6.6)
 		"loop_calls":           l.stats.Calls,
-	}})
+	}
+	markSaved(done, saver, saveErr, row, l.emit, params.UILanguage)
+	return l.emit(Event{Type: EventDone, Data: done})
 }
 
 // turnResult is the outcome of one model turn.

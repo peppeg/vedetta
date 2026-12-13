@@ -44,8 +44,9 @@ type apiJob struct {
 	started  time.Time
 	ended    time.Time
 	run      *searchRun
-	stopped  bool   // stop was asked
-	failure  string // it could not start
+	stopped  bool                 // stop was asked
+	failure  string               // it could not start
+	unsaved  *storage.TurnMessage // the answer the archive refused (spec 0.4.4 R05)
 }
 
 // apiQueue runs the API's researches one at a time (D2): the model is one, and two
@@ -266,6 +267,7 @@ func (h *Handlers) startJobLocked(job *apiJob) bool {
 		<-run.done
 		h.api.mu.Lock()
 		job.ended = time.Now()
+		job.unsaved = run.unsavedRow()
 		h.api.mu.Unlock()
 		h.apiPump()
 	}()
@@ -469,6 +471,15 @@ func (h *Handlers) apiView(detail *storage.SessionDetail, turn int) (apiResearch
 			}
 			return v, true
 		}
+		if unsaved := jobUnsaved(&jobCopy); unsaved != nil {
+			// The archive refused the answer: it is given from memory, and said.
+			h.fillSaved(&v, *unsaved)
+			if jobCopy.stopped {
+				v.Status = "stopped"
+			}
+			v.Error = &apiError{Code: "not_saved", Message: "the answer could not be saved in the archive: it is kept in memory for 24 hours, or until Vedetta restarts"}
+			return v, true
+		}
 		if !jobCopy.ended.IsZero() {
 			v.FinishedAt = localTime(jobCopy.ended)
 		}
@@ -507,12 +518,49 @@ func (h *Handlers) apiView(detail *storage.SessionDetail, turn int) (apiResearch
 	return v, false
 }
 
-// fillSaved describes a saved answer.
+// fillSaved describes a saved turn, by its outcome (spec 0.4.4 R05): the rows
+// saved before 0.4.4 have none, and are answers.
 func (h *Handlers) fillSaved(v *apiResearch, msg storage.TurnMessage) {
-	v.Status = "done"
 	v.Question = msg.Query
 	v.FinishedAt = localTime(msg.CreatedAt)
-	v.Result = apiResultOf(msg)
+	switch msg.Outcome {
+	case storage.OutcomeFailed:
+		v.Status = "failed"
+		why := savedError(msg)
+		if why == "" {
+			why = "the research ended without an answer"
+		}
+		v.Error = &apiError{Code: "research_failed", Message: why}
+		return
+	case storage.OutcomeStopped:
+		v.Status = "stopped"
+	default:
+		v.Status = "done"
+	}
+	if msg.Content != "" {
+		v.Result = apiResultOf(msg)
+	}
+}
+
+// savedError is why a saved turn ended without an answer.
+func savedError(msg storage.TurnMessage) string {
+	var meta struct {
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(msg.Meta, &meta)
+	return meta.Error
+}
+
+// jobUnsaved is the answer of a job that the archive refused: from the job once it
+// has ended, from its search in the moment before.
+func jobUnsaved(job *apiJob) *storage.TurnMessage {
+	if job.unsaved != nil {
+		return job.unsaved
+	}
+	if job.run != nil {
+		return job.run.unsavedRow()
+	}
+	return nil
 }
 
 // localTime gives every time of the API in the machine's zone, as the pages read

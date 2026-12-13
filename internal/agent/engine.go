@@ -47,6 +47,9 @@ type SearchParams struct {
 	UILanguage     string `json:"ui_language,omitempty"`     // interface locale (labels, steps, warnings)
 	AnswerLanguage string `json:"answer_language,omitempty"` // response language + search base language
 	Resume         bool   `json:"resume,omitempty"`
+	// RequestID is the /api/v1 request this turn answers: saved with its row, so
+	// the request is found again after others in the same conversation (spec 0.4.4 R06).
+	RequestID string `json:"request_id,omitempty"`
 
 	// Per-search overrides (F3.6-5). When set they apply only to this call and
 	// never mutate the engine-global providers. Excluded from JSON: they are

@@ -105,8 +105,13 @@ func TestDeepThought_OffAndStopped(t *testing.T) {
 	if err == nil {
 		t.Error("a stopped search ended well")
 	}
-	if detail, _ := store.GetSession(sid); detail != nil && len(detail.Messages) != 0 {
-		t.Errorf("something was saved: %+v", detail.Messages)
+	// Spec 0.4.4 R05: the question was asked and stopped; its row says so, with no answer.
+	detail, _ := store.GetSession(sid)
+	if detail == nil || len(detail.Messages) != 1 {
+		t.Fatalf("saved: %+v", detail)
+	}
+	if m := detail.Messages[0]; m.Outcome != storage.OutcomeStopped || m.Content != "" || m.Query != "x" {
+		t.Errorf("the stopped row: %+v", m)
 	}
 }
 

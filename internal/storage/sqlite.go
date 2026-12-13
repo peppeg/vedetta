@@ -46,8 +46,22 @@ type TurnMessage struct {
 	Meta json.RawMessage `json:"meta,omitempty"`
 	// QuestionMap holds the question map and the state of its cells (V25-QD1.7); empty without a map.
 	QuestionMap json.RawMessage `json:"question_map,omitempty"`
-	CreatedAt   time.Time       `json:"created_at"`
+	// Outcome is how the turn ended (OutcomeDone, OutcomePartial, OutcomeStopped,
+	// OutcomeFailed); empty in the rows saved before 0.4.4. A row with an outcome is
+	// shown even without an answer: the question was asked, and its end is known.
+	Outcome string `json:"outcome,omitempty"`
+	// RequestID is the request of /api/v1 that asked this turn; empty for the page's.
+	RequestID string    `json:"request_id,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 }
+
+// How a turn ended (spec 0.4.4, R05).
+const (
+	OutcomeDone    = "done"    // the whole answer
+	OutcomePartial = "partial" // an answer cut by a limit or an error
+	OutcomeStopped = "stopped" // the Stop, with or without an answer
+	OutcomeFailed  = "failed"  // no answer; the reason is in the row's meta
+)
 
 type SessionDetail struct {
 	SessionSummary
@@ -161,6 +175,12 @@ func (s *Storage) initSchema() error {
 		return err
 	}
 	if err := s.ensureColumn("sessions", "origin", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("messages", "outcome", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("messages", "request_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 
@@ -380,7 +400,9 @@ func (s *Storage) GetSession(id string) (*SessionDetail, error) {
 	sm.Mode = normalizeStoredMode(sm.Mode)
 
 	rows, err := s.db.Query(
-		"SELECT id, session_id, role, query, content, thinking, mode, focus, sources_json, facts_json, subqueries_json, tree_json, meta_json, question_map_json, created_at FROM messages WHERE session_id = ? AND content != '' ORDER BY created_at ASC",
+		// A row without an answer is shown only when it says how the turn ended: the
+		// empty rows saved before 0.4.4 stay out, and no old answer changes its number.
+		"SELECT id, session_id, role, query, content, thinking, mode, focus, sources_json, facts_json, subqueries_json, tree_json, meta_json, question_map_json, outcome, request_id, created_at FROM messages WHERE session_id = ? AND (content != '' OR outcome != '') ORDER BY created_at ASC",
 		id,
 	)
 	if err != nil {
@@ -408,6 +430,8 @@ func (s *Storage) GetSession(id string) (*SessionDetail, error) {
 			&treeRaw,
 			&metaRaw,
 			&mapRaw,
+			&msg.Outcome,
+			&msg.RequestID,
 			&msg.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -530,7 +554,7 @@ func (s *Storage) AddMessage(msg TurnMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if strings.TrimSpace(msg.Content) == "" && strings.TrimSpace(msg.Thinking) == "" {
+	if strings.TrimSpace(msg.Content) == "" && strings.TrimSpace(msg.Thinking) == "" && msg.Outcome == "" {
 		return nil // Do not save empty aborted turns
 	}
 
@@ -574,9 +598,9 @@ func (s *Storage) AddMessage(msg TurnMessage) error {
 	defer tx.Rollback()
 
 	_, err = tx.Exec(`
-		INSERT INTO messages (id, session_id, role, query, content, thinking, mode, focus, sources_json, facts_json, subqueries_json, tree_json, meta_json, question_map_json, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, msg.ID, msg.SessionID, msg.Role, msg.Query, msg.Content, msg.Thinking, msg.Mode, string(focusBytes), sourcesStr, factsStr, subqueriesStr, treeStr, metaStr, mapStr, msg.CreatedAt)
+		INSERT INTO messages (id, session_id, role, query, content, thinking, mode, focus, sources_json, facts_json, subqueries_json, tree_json, meta_json, question_map_json, outcome, request_id, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, msg.ID, msg.SessionID, msg.Role, msg.Query, msg.Content, msg.Thinking, msg.Mode, string(focusBytes), sourcesStr, factsStr, subqueriesStr, treeStr, metaStr, mapStr, msg.Outcome, msg.RequestID, msg.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("insert message error: %w", err)
 	}

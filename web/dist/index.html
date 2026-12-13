@@ -883,7 +883,7 @@ const T = {
     n_checked: n => `${n} ${n === 1 ? 'controllata' : 'controllate'}`, n_partial: n => `${n} in parte`, n_unchecked: n => `${n} non ${n === 1 ? 'controllata' : 'controllate'}`,
     busy_session: 'In questa conversazione c’è già una ricerca in corso, forse da un altro dispositivo: aspetta che finisca, o fermala.',
     no_answer: 'Nessuna risposta: il modello non ha prodotto testo.', http_error: 'Vedetta non risponde', busy: 'Una ricerca è già in corso.',
-    empty_session: 'Questa ricerca non ha risposte salvate.', retry: 'Riprova', stop: 'Ferma la ricerca', running: 'Ricerca in corso', stopped_empty: 'Ricerca interrotta prima della risposta.',
+    empty_session: 'Questa ricerca non ha risposte salvate.', retry: 'Riprova', stop: 'Ferma la ricerca', running: 'Ricerca in corso', stopped_empty: 'Ricerca interrotta prima della risposta.', failed_saved: 'Ricerca non riuscita.',
     sent_back: 'frasi rimandate al modello per la verifica', tag_read: 'letta', tag_cited: 'citata',
     api_page: 'Ricerche API', api_page_note: 'Le ricerche chieste da un programma attraverso l’API. Non sono nei Recenti né nella Libreria.',
     lib_find: 'Cerca nel titolo e nelle domande', lib_count: n => n === 1 ? '1 ricerca' : `${n} ricerche`, lib_found: n => n === 1 ? '1 ricerca trovata' : `${n} ricerche trovate`, lib_none: 'Nessuna ricerca trovata.',
@@ -995,7 +995,7 @@ const T = {
     n_checked: n => `${n} checked`, n_partial: n => `${n} in part`, n_unchecked: n => `${n} not checked`,
     busy_session: 'A search is already running in this conversation, perhaps from another device: wait for it to end, or stop it.',
     no_answer: 'No answer: the model produced no text.', http_error: 'Vedetta is not responding', busy: 'A search is already running.',
-    empty_session: 'This search has no saved answers.', retry: 'Retry', stop: 'Stop the research', running: 'Research running', stopped_empty: 'Research interrupted before the answer.',
+    empty_session: 'This search has no saved answers.', retry: 'Retry', stop: 'Stop the research', running: 'Research running', stopped_empty: 'Research interrupted before the answer.', failed_saved: 'The research failed.',
     sent_back: 'sentences sent back to the model for checking', tag_read: 'read', tag_cited: 'cited',
     api_page: 'API searches', api_page_note: 'The searches a program asked for through the API. They are not in Recent or in the Library.',
     lib_find: 'Search titles and questions', lib_count: n => n === 1 ? '1 search' : `${n} searches`, lib_found: n => n === 1 ? '1 search found' : `${n} searches found`, lib_none: 'No search found.',
@@ -2313,7 +2313,9 @@ async function openSession(id, noPush) {
     }
     if (Array.isArray(m.facts)) tr.facts = m.facts.length;
     tr.raw = m.content || '';
-    if (!tr.raw.trim()) banner(tr, 'info', t('stopped_empty'), '', { label: t('retry'), run: () => startSearch(tr.query) });
+    // a turn without an answer says how it ended (0.4.4): failed, with why, or stopped
+    if (!tr.raw.trim() && m.outcome === 'failed') banner(tr, 'error', t('failed_saved'), meta.error || '', { label: t('retry'), run: () => startSearch(tr.query) });
+    else if (!tr.raw.trim()) banner(tr, 'info', t('stopped_empty'), '', { label: t('retry'), run: () => startSearch(tr.query) });
     // map R4 (U3): the warnings shown live come back when the search is reopened
     else if (tr.partial) banner(tr, 'partial', t('reopen_partial'));
     if (loop && loop.search_fallback) banner(tr, 'search_fallback', t('reopen_fallback'));
