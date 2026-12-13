@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released yet
+## 0.4.4 (13 December 2026)
 
 - **API for other programs** (`/api/v1/research`, [guide](guide/api.md)): a program starts a
   research, goes away and comes back for the answer, with the notes apart and Vedetta's checks
