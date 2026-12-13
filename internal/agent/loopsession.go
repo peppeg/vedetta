@@ -31,6 +31,10 @@ type sessionPage struct {
 	Dates      reader.Dates // the dates the page declares
 	cached     string       // the text in the cache
 	fetched    time.Time    // when the copy in the cache was read
+	// uncertain: only answers saved before 3/12/2026 with pages taken out, not
+	// known which, list it. Told to the model as a page of an earlier turn, not
+	// one read (Astra's review of 0.4.4, choice 2).
+	uncertain bool
 }
 
 // sessionPages returns the pages the earlier answers read that are still in the
@@ -48,8 +52,9 @@ func sessionPages(history []storage.TurnMessage, cacheSess *cache.Session) (page
 			continue
 		}
 		// Saved before 3/12/2026 with pages taken out: which ones is not known, so
-		// none of this answer's pages is evidence. They stay listed, as before.
-		known := meta.Loop.PagesRemoved == 0 || len(meta.Loop.RemovedPages) > 0
+		// none of this answer's pages is evidence, nor read. They stay listed, as
+		// pages of earlier turns.
+		known := answerKnowsRemoved(meta.Loop)
 		removed := removedPages(meta.Loop)
 		records := make(map[string]*PageRead, len(meta.Loop.Pages))
 		for i := range meta.Loop.Pages {
@@ -72,13 +77,14 @@ func sessionPages(history []storage.TurnMessage, cacheSess *cache.Session) (page
 				if title == "" {
 					title = c.URL
 				}
-				pages = append(pages, sessionPage{URL: c.URL, Title: title, Dates: doc.Dates(), cached: doc.Content, fetched: doc.ExtractedAt})
+				pages = append(pages, sessionPage{URL: c.URL, Title: title, Dates: doc.Dates(), cached: doc.Content, fetched: doc.ExtractedAt, uncertain: true})
 				i = len(pages) - 1
 				at[key] = i
 			}
 			if i < 0 || !known {
 				continue
 			}
+			pages[i].uncertain = false
 			text, ok := givenText(&pages[i], records[key], meta.Loop, m.CreatedAt)
 			if !ok {
 				differs[i] = true
@@ -128,6 +134,9 @@ func pagesReadBefore(history []storage.TurnMessage) map[string]string {
 		if len(m.Meta) == 0 || json.Unmarshal(m.Meta, &meta) != nil || meta.Loop == nil {
 			continue
 		}
+		if !answerKnowsRemoved(meta.Loop) {
+			continue // which of its pages were taken out is not known: none counts as read
+		}
 		removed := removedPages(meta.Loop)
 		for _, c := range meta.Loop.CallsDetail {
 			if key := normalizeLinkURL(c.URL); c.Tool == "read" && c.Result == "ok" && key != "" && out[key] == "" && !removed[key] {
@@ -136,6 +145,12 @@ func pagesReadBefore(history []storage.TurnMessage) map[string]string {
 		}
 	}
 	return out
+}
+
+// answerKnowsRemoved: the answer says which pages it took out, if any. Not those
+// saved before 3/12/2026 with pages taken out, which kept only their number.
+func answerKnowsRemoved(loop *LoopStats) bool {
+	return loop.PagesRemoved == 0 || len(loop.RemovedPages) > 0
 }
 
 // removedPages are the pages an answer took out, by normalizeLinkURL. Saved since
@@ -151,18 +166,29 @@ func removedPages(loop *LoopStats) map[string]bool {
 // earlierPagesNote goes before the question of a follow-up: titles and addresses
 // only. It states what is there, it is not a rule for the writer.
 func earlierPagesNote(pages []sessionPage, dates bool) string {
-	if len(pages) == 0 {
-		return ""
-	}
 	var b strings.Builder
-	b.WriteString("Pages read earlier in this conversation. Their text is not above: open one again with read if you need it.\n")
-	for _, p := range pages {
-		date := ""
-		if dates {
-			date = earlierPageDate(p.Dates)
+	list := func(head string, uncertain bool) {
+		started := false
+		for _, p := range pages {
+			if p.uncertain != uncertain {
+				continue
+			}
+			if !started {
+				b.WriteString(head + "\n")
+				started = true
+			}
+			date := ""
+			if dates {
+				date = earlierPageDate(p.Dates)
+			}
+			b.WriteString("- " + pageTitle(p.Title) + date + ": " + p.URL + "\n")
 		}
-		b.WriteString("- " + pageTitle(p.Title) + date + ": " + p.URL + "\n")
+		if started {
+			b.WriteString("\n")
+		}
 	}
-	b.WriteString("\n")
+	list("Pages read earlier in this conversation. Their text is not above: open one again with read if you need it.", false)
+	// Answers saved before 3/12/2026 that took out pages without saying which.
+	list("Pages from earlier turns in this conversation. Open one again with read if you need its contents.", true)
 	return b.String()
 }

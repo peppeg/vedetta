@@ -29,9 +29,11 @@ type PageRead struct {
 	// more than loopMemoryAge before the research, and the model was told so.
 	ReadAt     string `json:"read_at,omitempty"`
 	FromMemory bool   `json:"from_memory,omitempty"`
-	// What of the page's text went to the model: its first GivenBytes bytes, and
-	// their SHA-256 in hex. A follow-up counts as seen only that text, and only if
-	// the copy in the cache still begins with it (spec 0.4.4 R01).
+	// What of the page's extracted text went to the model: its first GivenBytes
+	// bytes, and their SHA-256 in hex. The fingerprint is of that extracted text,
+	// before it is wrapped and marked for the model (isolation.go), not of the
+	// message sent. A follow-up counts as seen only that text, and only if the
+	// copy in the cache still begins with it (spec 0.4.4 R01).
 	GivenBytes  int    `json:"given_bytes,omitempty"`
 	GivenSHA256 string `json:"given_sha256,omitempty"`
 }

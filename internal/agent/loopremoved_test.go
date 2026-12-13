@@ -206,20 +206,22 @@ func TestFollowUp_RemovedPages(t *testing.T) {
 		name                        string
 		loops                       []*LoopStats
 		listed, evidence, readFirst []string
+		uncertain                   []string // listed as pages of earlier turns, not read
 	}{
 		// (2) the answer above, as it was saved
-		{"saved now", []*LoopStats{&stats}, []string{p1URL}, []string{p1URL}, []string{p1URL}},
+		{"saved now", []*LoopStats{&stats}, []string{p1URL}, []string{p1URL}, []string{p1URL}, nil},
 		// (6) the call still "ok", the page listed as taken out (saved 3/12 to 0.4.4)
 		{"ok but listed", []*LoopStats{{PagesRead: 1, PagesRemoved: 1, CallsDetail: calls("ok"),
-			Pages: []PageRead{{N: 1, URL: p1URL}}, RemovedPages: []PageRead{{URL: p2URL}}}}, []string{p1URL}, []string{p1URL}, []string{p1URL}},
-		// (7) before 3/12: only the count. No page of that answer is evidence; they
-		// stay listed for the model, and read for the links, as the page reopened shows.
-		{"before 3/12", []*LoopStats{old}, both, nil, both},
+			Pages: []PageRead{{N: 1, URL: p1URL}}, RemovedPages: []PageRead{{URL: p2URL}}}}, []string{p1URL}, []string{p1URL}, []string{p1URL}, nil},
+		// (7) before 3/12: only the count. No page of that answer is evidence nor read
+		// for the links; they stay listed for the model, as pages of earlier turns
+		// (Astra's review of 0.4.4, choice 2).
+		{"before 3/12", []*LoopStats{old}, both, nil, nil, both},
 		// the same, with the second page read again by a later answer: that one counts
 		{"before 3/12, read again", []*LoopStats{old, {PagesRead: 1, CallsDetail: []loopCall{{Tool: "read", URL: p2URL, Result: "ok"}}}},
-			both, []string{p2URL}, both},
+			both, []string{p2URL}, []string{p2URL}, []string{p1URL}},
 		// nothing taken out: both count
-		{"none taken out", []*LoopStats{{PagesRead: 2, CallsDetail: calls("ok")}}, both, both, both},
+		{"none taken out", []*LoopStats{{PagesRead: 2, CallsDetail: calls("ok")}}, both, both, both, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -228,6 +230,28 @@ func TestFollowUp_RemovedPages(t *testing.T) {
 			listed, evidence := listedAndEvidence(pages)
 			if strings.Join(listed, " ") != strings.Join(tc.listed, " ") || strings.Join(evidence, " ") != strings.Join(tc.evidence, " ") {
 				t.Errorf("earlier pages: listed %v, evidence %v; want %v, %v", listed, evidence, tc.listed, tc.evidence)
+			}
+			var uncertain []string
+			for _, p := range pages {
+				if p.uncertain {
+					uncertain = append(uncertain, p.URL)
+				}
+			}
+			if strings.Join(uncertain, " ") != strings.Join(tc.uncertain, " ") {
+				t.Errorf("pages of earlier turns: %v, want %v", uncertain, tc.uncertain)
+			}
+			note := earlierPagesNote(pages, false)
+			for _, p := range pages {
+				head := "Pages read earlier"
+				if p.uncertain {
+					head = "Pages from earlier turns"
+				}
+				if i, j := strings.Index(note, head), strings.Index(note, p.URL); i < 0 || j < i {
+					t.Errorf("%s not under %q in the note:\n%s", p.URL, head, note)
+				}
+			}
+			if len(tc.uncertain) == len(pages) && strings.Contains(note, "Pages read earlier") {
+				t.Errorf("the note calls read pages of which that is not known:\n%s", note)
 			}
 			before := pagesReadBefore(history)
 			if len(before) != len(tc.readFirst) {
