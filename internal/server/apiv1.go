@@ -687,11 +687,8 @@ func (h *Handlers) viewJob(v apiResearch, saved []storage.TurnMessage, s jobSnap
 		if m.RequestID == job.requestID {
 			created, started := v.CreatedAt, v.StartedAt
 			v.Turn = i + 1
-			h.fillSaved(&v, m)
+			h.fillSaved(&v, m) // its outcome says how it ended, a Stop or not (R05)
 			v.CreatedAt, v.StartedAt = created, started
-			if job.stopped {
-				v.Status = "stopped"
-			}
 			return v, false
 		}
 	}
@@ -711,9 +708,6 @@ func (h *Handlers) viewJob(v apiResearch, saved []storage.TurnMessage, s jobSnap
 		// The archive refused the answer: it is given from memory, and said.
 		h.fillSaved(&v, *unsaved)
 		v.CreatedAt = localTime(job.created)
-		if job.stopped {
-			v.Status = "stopped"
-		}
 		v.Error = &apiError{Code: "not_saved", Message: "the answer could not be saved in the archive: it is kept in memory for 24 hours, or until Vedetta restarts"}
 		return v, true
 	}
@@ -908,13 +902,13 @@ func (h *Handlers) apiStop(w http.ResponseWriter, id string) {
 			q.mu.Unlock()
 			writeAPIJSON(w, http.StatusOK, map[string]string{"id": id, "request_id": rid, "status": "stopped"})
 			return
-		case "running":
-			job.stopped = true
 		}
 	}
 	q.mu.Unlock()
 	run := h.runs.get(id)
 	if run == nil || run.isFinished() {
+		// Over, or about to be in the queue: the Stop changes nothing of how it
+		// ended (Astra's review of 0.4.4).
 		if detail, _ := h.engine.Storage().GetSession(id); detail == nil {
 			writeAPIError(w, http.StatusNotFound, "not_found", "no research with this id")
 			return
@@ -922,6 +916,11 @@ func (h *Handlers) apiStop(w http.ResponseWriter, id string) {
 		writeAPIError(w, http.StatusConflict, "not_running", "this research is not running")
 		return
 	}
+	q.mu.Lock()
+	if job := h.liveJobLocked(id); job != nil && job.run == run {
+		job.stopped = true // said only if its row cannot be: the row says how it ended
+	}
+	q.mu.Unlock()
 	run.cancel()
 	writeAPIJSON(w, http.StatusAccepted, map[string]string{"id": id, "status": "stopping"})
 }

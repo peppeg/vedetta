@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -647,4 +648,106 @@ func TestAPIv1_DeleteJustAfterTheCheck(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Astra's review of 0.4.4, R06: a Stop that comes as the search ends leaves its
+// outcome as the row says. The window is built by hand: the search has saved its
+// answer, the queue has not yet heard that it ended.
+func TestAPIv1_StopAsItEnds(t *testing.T) {
+	// kept: the archive refuses the answer, which the search keeps for the API.
+	setup := func(t *testing.T, hold, save, kept bool) (h *Handlers, store *storage.Storage, sid, rid string, letEnd func()) {
+		h, store = apiHandlersOn(t, "http://127.0.0.1:9", filepath.Join(t.TempDir(), "api.db"))
+		sess, err := store.CreateSessionFrom("asked by a program", "deep", storage.OriginAPI)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sid, rid = sess.ID, "rid-stop"
+		saved, gate := make(chan struct{}), make(chan struct{})
+		run := h.runs.start("asked by a program", sid, time.Minute, func(ctx context.Context, emit agent.Emitter) error {
+			err := errors.New("the archive refused the row")
+			row := storage.TurnMessage{SessionID: sid, Role: "assistant", Query: "asked by a program",
+				Content: "The answer.", Mode: "deep", Outcome: storage.OutcomeDone, RequestID: rid}
+			if save {
+				err = store.AddMessage(row)
+			}
+			if kept {
+				err = emit(agent.Event{Type: agent.EventDone, Data: map[string]interface{}{"saved": false, agent.DoneUnsaved: &row}})
+			}
+			close(saved)
+			if hold {
+				<-gate // saved, not yet ended: the Stop finds it running
+			}
+			return err
+		})
+		if run == nil {
+			t.Fatal("the search did not start")
+		}
+		<-saved
+		if !hold {
+			waitFor(t, "the search to end", run.isFinished)
+		}
+		job := &apiJob{id: sid, requestID: rid, seq: 1, question: "asked by a program", created: time.Now(), turn: 1,
+			run: run, started: time.Now(), phase: jobRunning}
+		h.api.mu.Lock()
+		h.api.jobs = map[string]*apiJob{rid: job}
+		h.api.active = job
+		h.api.mu.Unlock()
+		letEnd = func() { // what the queue does when it hears the end
+			if hold {
+				close(gate)
+				waitFor(t, "the search to end", run.isFinished)
+			}
+			h.api.mu.Lock()
+			job.progress, job.runFailure, _ = run.state()
+			job.unsaved = run.unsavedRow()
+			job.ended, job.phase, job.run = time.Now(), jobOver, nil
+			h.api.mu.Unlock()
+		}
+		return h, store, sid, rid, letEnd
+	}
+
+	t.Run("refused", func(t *testing.T) {
+		h, _, sid, rid, letEnd := setup(t, false, true, false)
+		if rec := apiDo(h, http.MethodPost, "/api/v1/research/"+sid+"/stop", ""); rec.Code != http.StatusConflict {
+			t.Fatalf("stop of a search that ended: %d %s", rec.Code, rec.Body.String())
+		}
+		letEnd()
+		if v := readRequest(t, h, sid, rid); v.Status != "done" || v.Result == nil {
+			t.Errorf("after a Stop refused = %s, want done", v.Status)
+		}
+	})
+
+	t.Run("too late", func(t *testing.T) {
+		h, _, sid, rid, letEnd := setup(t, true, true, false)
+		if rec := apiDo(h, http.MethodPost, "/api/v1/research/"+sid+"/stop", ""); rec.Code != http.StatusAccepted {
+			t.Fatalf("stop of a search still running: %d %s", rec.Code, rec.Body.String())
+		}
+		letEnd()
+		if v := readRequest(t, h, sid, rid); v.Status != "done" || v.Result == nil {
+			t.Errorf("after a Stop that came after the answer was saved = %s, want done: the row says how it ended", v.Status)
+		}
+	})
+
+	t.Run("refused, no row", func(t *testing.T) {
+		h, _, sid, rid, letEnd := setup(t, false, false, false)
+		if rec := apiDo(h, http.MethodPost, "/api/v1/research/"+sid+"/stop", ""); rec.Code != http.StatusConflict {
+			t.Fatalf("stop of a search that ended: %d %s", rec.Code, rec.Body.String())
+		}
+		letEnd()
+		if v := readRequest(t, h, sid, rid); v.Status != "failed" {
+			t.Errorf("a search that failed, after a Stop refused = %s, want failed", v.Status)
+		}
+	})
+
+	t.Run("too late, the answer kept", func(t *testing.T) {
+		h, _, sid, rid, letEnd := setup(t, true, false, true)
+		if rec := apiDo(h, http.MethodPost, "/api/v1/research/"+sid+"/stop", ""); rec.Code != http.StatusAccepted {
+			t.Fatalf("stop of a search still running: %d %s", rec.Code, rec.Body.String())
+		}
+		letEnd()
+		v := readRequest(t, h, sid, rid)
+		if v.Status != "done" || v.Result == nil || v.Error == nil || v.Error.Code != "not_saved" {
+			t.Errorf("an answer kept in memory, after a Stop too late = %s %+v, want done, not_saved", v.Status, v.Error)
+		}
+	})
 }

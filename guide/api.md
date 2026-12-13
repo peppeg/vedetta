@@ -158,6 +158,8 @@ much weight to give it.
 - `POST /api/v1/research/{id}/stop` stops a research. One that is running saves what it has
   (`202`, `"status": "stopping"`). One that is waiting leaves the queue (`200`,
   `"status": "stopped"`), and its turn is saved as stopped. `409 not_running` if it is over.
+  A Stop that comes after the answer was saved changes nothing: the status says how the research
+  ended.
 - `DELETE /api/v1/research/{id}` deletes the conversation with all its turns, like Delete
   on the page. What Vedetta keeps in memory of its requests goes too, and a request still
   waiting never starts. Deleting from the page, or deleting every search in Settings, does
