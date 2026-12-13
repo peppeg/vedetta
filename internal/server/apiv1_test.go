@@ -123,7 +123,7 @@ func apiStart(t *testing.T, h *Handlers, body string) apiStartResponse {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if got := rec.Header().Get("Location"); got != "/api/v1/research/"+resp.ID {
+	if got := rec.Header().Get("Location"); got != "/api/v1/research/"+resp.ID+"?request_id="+resp.RequestID || resp.RequestID == "" {
 		t.Errorf("Location = %q", got)
 	}
 	return resp

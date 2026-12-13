@@ -45,10 +45,14 @@ The answer comes at once:
 
 ```
 202 Accepted
-Location: /api/v1/research/9aa18e52-…
+Location: /api/v1/research/9aa18e52-…?request_id=5c0e7d41-…
 
-{ "id": "9aa18e52-…", "turn": 1, "status": "running" }
+{ "id": "9aa18e52-…", "request_id": "5c0e7d41-…", "turn": 1, "status": "running" }
 ```
+
+- `id` is the conversation: a follow-up keeps it.
+- `request_id` is this request, and only this one: it never changes. Read the result with it.
+- `turn` is the place of this question in the conversation, counting from 1.
 
 `status` is `queued` when other researches are ahead, and then `queue_position` says where
 this one is.
@@ -58,7 +62,7 @@ this one is.
 | 400 | `invalid_request`, `question_required`, `language_unsupported` | the request is not right |
 | 401 | `access_code_required` | an access code is set and was not sent |
 | 404 | `not_found` | `follow_up_of` names no research |
-| 409 | `busy` | a research is running or waiting in that conversation |
+| 409 | `busy` | a research is running or waiting in that conversation, from the API or from the page |
 | 429 | `queue_full` | 10 researches are waiting already; `Retry-After` says when to try again |
 | 503 | `model_unreachable` | the model did not give its list of models within 5 seconds: nothing was started |
 
@@ -74,19 +78,31 @@ The API's researches run one at a time, in the order they came. There is one mod
 researches at once slow each other down. Up to 10 can wait.
 
 Searches started from the page never wait in this queue: they start at once, even while a
-research of the API is running.
+research of the API is running. Only in the same conversation they do not mix: while a
+request of the API waits or runs in it, the page cannot ask there until it ends.
 
 The queue is kept in memory. If Vedetta restarts, researches that were waiting or running
-become `interrupted`: start them again.
+are lost: start them again.
 
 ## Read a research
 
 ```
-GET /api/v1/research/{id}
+GET /api/v1/research/{id}?request_id=5c0e7d41-…
 GET /api/v1/research/{id}?turn=2
+GET /api/v1/research/{id}
 ```
 
-Without `turn` you get the last question of the conversation.
+- With `request_id` you get that request, whatever else was asked in the conversation after
+  it. If Vedetta no longer knows it, the answer is `404` with `request_unknown`: Vedetta was
+  restarted before it was saved, or it ended more than 24 hours ago without a saved answer.
+- With `turn` you get the question at that place in the conversation, and its `request_id`
+  (empty for questions asked from the page or before December 2026).
+- With neither you get what Vedetta knows of the conversation now: a request of the API
+  waiting or running, otherwise the last question saved.
+
+To follow a request, use `request_id`. A turn is a place, and in two cases it can go to
+another question: when the archive could not save an answer, and when Vedetta restarted
+during a research. Then that question leaves no row, and the next one takes the same number.
 
 | `status` | What it means |
 |---|---|
@@ -95,7 +111,7 @@ Without `turn` you get the last question of the conversation.
 | `done` | finished: `result` has the answer. If the archive could not save it, `error.code` is `not_saved`: the answer is kept in memory for 24 hours, until Vedetta restarts |
 | `stopped` | stopped on request; `result` has what was written, or is `null` |
 | `failed` | finished without an answer; `error` says why |
-| `interrupted` | asked and never answered, and nobody is working on it: Vedetta was restarted |
+| `interrupted` | asked and never answered, and nobody is working on it: Vedetta was restarted (only without `request_id`) |
 
 There is no percentage. How much work is left is decided by the model as it works, so a
 percentage would be invented. A research takes minutes, so reading the status every 15–30
@@ -104,7 +120,7 @@ seconds is enough.
 A question that ends without an answer, failed or stopped, keeps its turn: the conversation
 saves it with how it ended, and the page shows it too.
 
-The other fields of a research: `turn`, `turns` (turns saved in the conversation),
+The other fields of a research: `request_id`, `turn`, `turns` (turns saved in the conversation),
 `question`, `origin` (`api`, or `page` for a search started from the page), `created_at`,
 `started_at`, `finished_at`.
 
@@ -141,9 +157,11 @@ much weight to give it.
 
 - `POST /api/v1/research/{id}/stop` stops a research. One that is running saves what it has
   (`202`, `"status": "stopping"`). One that is waiting leaves the queue (`200`,
-  `"status": "stopped"`). `409 not_running` if it is over.
+  `"status": "stopped"`), and its turn is saved as stopped. `409 not_running` if it is over.
 - `DELETE /api/v1/research/{id}` deletes the conversation with all its turns, like Delete
-  on the page.
+  on the page. What Vedetta keeps in memory of its requests goes too, and a request still
+  waiting never starts. Deleting from the page, or deleting every search in Settings, does
+  the same.
 - `GET /api/v1/research/{id}/events?from=N` gives the events of a running research as the
   page gets them (Server-Sent Events). These events belong to the page and can change
   between versions. A program should rely on the status.
@@ -188,7 +206,7 @@ def call(method, path, body=None):
 start = call("POST", "/research", {"question": "Who was Philipp Emanuel Weidmann?"})
 while True:
     time.sleep(15)
-    r = call("GET", f"/research/{start['id']}?turn={start['turn']}")
+    r = call("GET", f"/research/{start['id']}?request_id={start['request_id']}")
     if r["status"] not in ("queued", "running"):
         break
 

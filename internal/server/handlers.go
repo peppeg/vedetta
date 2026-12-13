@@ -393,6 +393,7 @@ func (h *Handlers) SessionItem(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(sessionView{SessionDetail: detail, Live: live})
 
 	case http.MethodDelete:
+		h.forgetJobs(id) // what the API keeps of it goes too (spec 0.4.4, A1)
 		h.runs.cancelSession(id, 10*time.Second)
 		if err := h.engine.Storage().DeleteSession(id); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "failed to delete session: "+err.Error())
@@ -543,10 +544,19 @@ func (h *Handlers) Search(w http.ResponseWriter, r *http.Request) {
 	h.cfgMu.RUnlock()
 
 	// Off this connection's context. One search at a time in a conversation: a second one
-	// would take its place here, and the first could no longer be stopped.
+	// would take its place here, and the first could no longer be stopped. Nor while a
+	// request of the API waits or runs in it (spec 0.4.4 R06): checked and started under
+	// the API's lock, in the order apiPump takes the locks.
+	h.api.mu.Lock()
+	if params.SessionID != "" && h.liveJobLocked(params.SessionID) != nil {
+		h.api.mu.Unlock()
+		writeJSONError(w, http.StatusConflict, "busy: a research of the API is waiting or running in this conversation")
+		return
+	}
 	run := h.runs.start(params.Query, params.SessionID, limit, func(ctx context.Context, emit agent.Emitter) error {
 		return h.engine.ExecuteDeepPath(ctx, params, emit)
 	})
+	h.api.mu.Unlock()
 	if run == nil {
 		writeJSONError(w, http.StatusConflict, "busy: a search is already running in this conversation")
 		return

@@ -1,0 +1,384 @@
+package server
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"vedetta/internal/storage"
+)
+
+// Spec 0.4.4, R06: each request accepted has its own identity.
+
+// echoModel answers the last question ("Q: …") with "Answer to …"; a question with
+// "think-only" gets reasoning and no text; one with "hold" waits for release.
+type echoModel struct {
+	srv  *httptest.Server
+	mu   sync.Mutex
+	gate chan struct{}
+	open bool
+	asks []string
+}
+
+func newEchoModel(t *testing.T) *echoModel {
+	t.Helper()
+	m := &echoModel{gate: make(chan struct{})}
+	m.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/models") {
+			_, _ = w.Write([]byte(`{"data":[{"id":"test-model"}]}`))
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(body, &req)
+		question := ""
+		for _, msg := range req.Messages {
+			if i := strings.Index(msg.Content, "Q: "); msg.Role == "user" && i >= 0 {
+				question = msg.Content[i+3:]
+			}
+		}
+		m.mu.Lock()
+		m.asks = append(m.asks, question)
+		gate := m.gate
+		m.mu.Unlock()
+		if strings.Contains(question, "hold") {
+			select {
+			case <-gate:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		delta := map[string]any{"content": "Answer to " + question + "."}
+		if strings.Contains(question, "think-only") {
+			delta = map[string]any{"reasoning_content": "Thinking."}
+		}
+		chunk, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": delta, "finish_reason": "stop"}}})
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
+	}))
+	t.Cleanup(m.srv.Close)
+	t.Cleanup(m.release)
+	return m
+}
+
+func (m *echoModel) release() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.open {
+		m.open = true
+		close(m.gate)
+	}
+}
+
+func (m *echoModel) asked(q string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, a := range m.asks {
+		if strings.Contains(a, q) {
+			n++
+		}
+	}
+	return n
+}
+
+func refuseRowsOf(t *testing.T, path, marker string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(fmt.Sprintf(`CREATE TRIGGER refuse BEFORE INSERT ON messages WHEN NEW.query LIKE '%%%s%%' BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;`, marker)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func followUp(t *testing.T, h *Handlers, id, question string) apiStartResponse {
+	t.Helper()
+	return apiStart(t, h, fmt.Sprintf(`{"question":%q,"follow_up_of":%q}`, question, id))
+}
+
+func readRequest(t *testing.T, h *Handlers, id, rid string) apiResearch {
+	t.Helper()
+	return apiRead(t, h, "/api/v1/research/"+id+"?request_id="+rid)
+}
+
+func waitRequest(t *testing.T, h *Handlers, id, rid, status string) apiResearch {
+	t.Helper()
+	var v apiResearch
+	waitFor(t, rid+" to be "+status, func() bool {
+		v = readRequest(t, h, id, rid)
+		return v.Status == status
+	})
+	return v
+}
+
+// Test 1: A done, B over with the save refused, C done: B's request gives B's
+// answer from memory after C, never C's.
+func TestAPIv1_RequestFoundAfterOthers(t *testing.T) {
+	m := newEchoModel(t)
+	path := filepath.Join(t.TempDir(), "api.db")
+	h, _ := apiHandlersOn(t, m.srv.URL, path)
+	refuseRowsOf(t, path, "refuse-me")
+
+	a := apiStart(t, h, `{"question":"Q: alpha"}`)
+	waitRequest(t, h, a.ID, a.RequestID, "done")
+	b := followUp(t, h, a.ID, "Q: beta refuse-me")
+	waitRequest(t, h, a.ID, b.RequestID, "done")
+	c := followUp(t, h, a.ID, "Q: gamma")
+	vc := waitRequest(t, h, a.ID, c.RequestID, "done")
+
+	vb := readRequest(t, h, a.ID, b.RequestID)
+	if vb.Error == nil || vb.Error.Code != "not_saved" || vb.Result == nil || !strings.Contains(vb.Result.Answer, "beta") || vb.RequestID != b.RequestID {
+		t.Fatalf("B after C = %+v (error %+v)", vb, vb.Error)
+	}
+	if vc.Result == nil || !strings.Contains(vc.Result.Answer, "gamma") || vc.RequestID != c.RequestID {
+		t.Fatalf("C = %+v", vc)
+	}
+	// B left no row: C takes its number, as the guide says.
+	if b.Turn != 2 || c.Turn != 2 || vc.Turn != 2 {
+		t.Errorf("turns: B %d, C %d (read %d)", b.Turn, c.Turn, vc.Turn)
+	}
+	if a.RequestID == b.RequestID || b.RequestID == c.RequestID || a.RequestID == c.RequestID {
+		t.Error("two requests share an id")
+	}
+}
+
+// Test 2: A done, B failed without text, C done: B gives its outcome by request,
+// from memory and, after a restart, from its row.
+func TestAPIv1_FailedRequestAfterRestart(t *testing.T) {
+	m := newEchoModel(t)
+	h, _ := apiHandlersOn(t, m.srv.URL, filepath.Join(t.TempDir(), "api.db"))
+	a := apiStart(t, h, `{"question":"Q: alpha"}`)
+	waitRequest(t, h, a.ID, a.RequestID, "done")
+	b := followUp(t, h, a.ID, "Q: beta think-only")
+	waitRequest(t, h, a.ID, b.RequestID, "failed")
+	c := followUp(t, h, a.ID, "Q: gamma")
+	waitRequest(t, h, a.ID, c.RequestID, "done")
+	if c.Turn != 3 {
+		t.Errorf("C turn = %d, want 3: the failed B keeps its place", c.Turn)
+	}
+	for name, hh := range map[string]*Handlers{"in memory": h, "after a restart": restarted(t, h)} {
+		vb := readRequest(t, hh, a.ID, b.RequestID)
+		if vb.Status != "failed" || vb.Turn != 2 || vb.Error == nil || vb.Error.Code != "research_failed" || vb.Question != "Q: beta think-only" {
+			t.Errorf("%s: B = %+v (error %+v)", name, vb, vb.Error)
+		}
+		if v := apiRead(t, hh, "/api/v1/research/"+a.ID+"?turn=2"); v.RequestID != b.RequestID || v.Status != "failed" {
+			t.Errorf("%s: turn 2 = %+v", name, v)
+		}
+	}
+}
+
+// Test 3: Vedetta restarted while B ran after A: B is no longer known, and the
+// conversation alone gives A, with A's request.
+func TestAPIv1_RestartDuringFollowUp(t *testing.T) {
+	m := newEchoModel(t)
+	h, _ := apiHandlersOn(t, m.srv.URL, filepath.Join(t.TempDir(), "api.db"))
+	a := apiStart(t, h, `{"question":"Q: alpha"}`)
+	waitRequest(t, h, a.ID, a.RequestID, "done")
+	b := followUp(t, h, a.ID, "Q: beta hold")
+	waitRequest(t, h, a.ID, b.RequestID, "running")
+
+	nh := restarted(t, h)
+	rec := apiDo(nh, http.MethodGet, "/api/v1/research/"+a.ID+"?request_id="+b.RequestID, "")
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `"request_unknown"`) {
+		t.Fatalf("B after the restart: %d %s", rec.Code, rec.Body.String())
+	}
+	v := apiRead(t, nh, "/api/v1/research/"+a.ID)
+	if v.Status != "done" || v.Turn != 1 || v.RequestID != a.RequestID || v.RequestID == b.RequestID {
+		t.Fatalf("the conversation after the restart = %+v", v)
+	}
+}
+
+// Test 4: a request stopped in the queue leaves a stopped row; the next question
+// counts it.
+func TestAPIv1_StopInQueueSaves(t *testing.T) {
+	m := newEchoModel(t)
+	h, _ := apiHandlersOn(t, m.srv.URL, filepath.Join(t.TempDir(), "api.db"))
+	x := apiStart(t, h, `{"question":"Q: alpha"}`)
+	waitRequest(t, h, x.ID, x.RequestID, "done")
+	busy := apiStart(t, h, `{"question":"Q: other hold"}`)
+	waitRequest(t, h, busy.ID, busy.RequestID, "running")
+	queued := followUp(t, h, x.ID, "Q: never mind")
+	if queued.Status != "queued" || queued.Turn != 2 {
+		t.Fatalf("queued = %+v", queued)
+	}
+	rec := apiDo(h, http.MethodPost, "/api/v1/research/"+x.ID+"/stop", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), queued.RequestID) {
+		t.Fatalf("stop: %d %s", rec.Code, rec.Body.String())
+	}
+	m.release()
+	waitRequest(t, h, busy.ID, busy.RequestID, "done")
+	for name, hh := range map[string]*Handlers{"in memory": h, "after a restart": restarted(t, h)} {
+		v := readRequest(t, hh, x.ID, queued.RequestID)
+		if v.Status != "stopped" || v.Turn != 2 || v.Result != nil {
+			t.Errorf("%s: stopped = %+v", name, v)
+		}
+	}
+	if m.asked("never mind") != 0 {
+		t.Error("the request stopped in the queue ran")
+	}
+	if next := followUp(t, h, x.ID, "Q: again"); next.Turn != 3 {
+		t.Errorf("next turn = %d, want 3", next.Turn)
+	}
+}
+
+// Test 5: the page and the API do not ask in the same conversation at once.
+func TestAPIv1_PageAndAPIExclude(t *testing.T) {
+	m := newEchoModel(t)
+	h, _ := apiHandlersOn(t, m.srv.URL, filepath.Join(t.TempDir(), "api.db"))
+	x := apiStart(t, h, `{"question":"Q: alpha"}`)
+	waitRequest(t, h, x.ID, x.RequestID, "done")
+	busy := apiStart(t, h, `{"question":"Q: other hold"}`)
+	waitRequest(t, h, busy.ID, busy.RequestID, "running")
+	queued := followUp(t, h, x.ID, "Q: waiting")
+	if queued.Status != "queued" {
+		t.Fatalf("queued = %+v", queued)
+	}
+	pageAsk := func(sid, q string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]any{"query": q, "session_id": sid})
+		rec := httptest.NewRecorder()
+		h.Search(rec, httptest.NewRequest(http.MethodPost, "/api/search", bytes.NewReader(body)))
+		return rec
+	}
+	if rec := pageAsk(x.ID, "Q: from the page"); rec.Code != http.StatusConflict {
+		t.Fatalf("the page asked while the API waits: %d %s", rec.Code, rec.Body.String())
+	}
+	m.release()
+	waitRequest(t, h, x.ID, queued.RequestID, "done")
+
+	// The page searches on y; the API asks on y: 409.
+	y := apiStart(t, h, `{"question":"Q: beta"}`)
+	waitRequest(t, h, y.ID, y.RequestID, "done")
+	m.mu.Lock()
+	m.gate, m.open = make(chan struct{}), false
+	m.mu.Unlock()
+	pageDone := make(chan struct{})
+	go func() { pageAsk(y.ID, "Q: page hold"); close(pageDone) }()
+	waitFor(t, "the page's search to ask", func() bool { return m.asked("page hold") > 0 })
+	rec := apiDo(h, http.MethodPost, "/api/v1/research", fmt.Sprintf(`{"question":"Q: api","follow_up_of":%q}`, y.ID))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"busy"`) {
+		t.Fatalf("the API asked while the page searches: %d %s", rec.Code, rec.Body.String())
+	}
+	m.release()
+	<-pageDone
+}
+
+// Test 6: the turn of POST is the turn of the saved row; an old row without a
+// request is read by turn as before.
+func TestAPIv1_TurnOfPostIsTheRow(t *testing.T) {
+	m := newEchoModel(t)
+	h, store := apiHandlersOn(t, m.srv.URL, filepath.Join(t.TempDir(), "api.db"))
+	old, _ := store.CreateSession("old", "deep")
+	if err := store.AddMessage(storage.TurnMessage{SessionID: old.ID, Role: "assistant", Query: "old question", Content: "Old answer."}); err != nil {
+		t.Fatal(err)
+	}
+	if v := apiRead(t, h, "/api/v1/research/"+old.ID+"?turn=1"); v.Status != "done" || v.RequestID != "" || v.Question != "old question" {
+		t.Fatalf("old row = %+v", v)
+	}
+	seen := map[string]bool{}
+	for i, q := range []string{"Q: one", "Q: two", "Q: three"} {
+		s := followUp(t, h, old.ID, q)
+		if s.Turn != i+2 || seen[s.RequestID] {
+			t.Fatalf("%s = %+v", q, s)
+		}
+		seen[s.RequestID] = true
+		waitRequest(t, h, old.ID, s.RequestID, "done")
+		v := apiRead(t, h, fmt.Sprintf("/api/v1/research/%s?turn=%d", old.ID, s.Turn))
+		if v.RequestID != s.RequestID || !strings.Contains(v.Result.Answer, q[3:]) {
+			t.Fatalf("turn %d = %+v", s.Turn, v)
+		}
+	}
+	if rec := apiDo(h, http.MethodGet, "/api/v1/research/"+old.ID+"?turn=1&request_id=x", ""); rec.Code != http.StatusBadRequest {
+		t.Errorf("turn and request_id together: %d", rec.Code)
+	}
+}
+
+// Test 7 (A1): deleting a conversation, three ways, forgets its requests: the one
+// over with its answer only in memory, and the one waiting, which never starts.
+func TestAPIv1_DeleteForgetsRequests(t *testing.T) {
+	for _, way := range []string{"api", "page", "clear"} {
+		t.Run(way, func(t *testing.T) {
+			m := newEchoModel(t)
+			path := filepath.Join(t.TempDir(), "api.db")
+			h, _ := apiHandlersOn(t, m.srv.URL, path)
+			refuseRowsOf(t, path, "refuse-me")
+			x := apiStart(t, h, `{"question":"Q: alpha"}`)
+			waitRequest(t, h, x.ID, x.RequestID, "done")
+			unsaved := followUp(t, h, x.ID, "Q: beta refuse-me")
+			waitRequest(t, h, x.ID, unsaved.RequestID, "done")
+			busy := apiStart(t, h, `{"question":"Q: other hold"}`)
+			waitRequest(t, h, busy.ID, busy.RequestID, "running")
+			queued := followUp(t, h, x.ID, "Q: waiting")
+			if queued.Status != "queued" {
+				t.Fatalf("queued = %+v", queued)
+			}
+
+			switch way {
+			case "api":
+				if rec := apiDo(h, http.MethodDelete, "/api/v1/research/"+x.ID, ""); rec.Code != http.StatusOK {
+					t.Fatalf("delete: %d", rec.Code)
+				}
+			case "page":
+				rec := httptest.NewRecorder()
+				h.SessionItem(rec, httptest.NewRequest(http.MethodDelete, "/api/sessions/"+x.ID, nil))
+				if rec.Code != http.StatusOK {
+					t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
+				}
+			case "clear":
+				rec := httptest.NewRecorder()
+				h.DataClearSearches(rec, httptest.NewRequest(http.MethodPost, "/api/data/clear-searches", nil))
+				if rec.Code != http.StatusOK {
+					t.Fatalf("clear: %d %s", rec.Code, rec.Body.String())
+				}
+			}
+			for _, rid := range []string{unsaved.RequestID, queued.RequestID} {
+				rec := apiDo(h, http.MethodGet, "/api/v1/research/"+x.ID+"?request_id="+rid, "")
+				if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `"request_unknown"`) {
+					t.Errorf("request after the deletion: %d %s", rec.Code, rec.Body.String())
+				}
+			}
+			if rec := apiDo(h, http.MethodGet, "/api/v1/research/"+x.ID, ""); rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `"not_found"`) {
+				t.Errorf("conversation after the deletion: %d %s", rec.Code, rec.Body.String())
+			}
+			h.api.mu.Lock()
+			for _, j := range append(h.api.waiting, mapValues(h.api.jobs)...) {
+				if j.id == x.ID {
+					t.Errorf("the API still keeps %s of the deleted conversation", j.requestID)
+				}
+			}
+			h.api.mu.Unlock()
+			m.release()
+			if way != "clear" {
+				waitRequest(t, h, busy.ID, busy.RequestID, "done")
+			}
+			h.apiPump()
+			h.runs.cancelAll(0)
+			if m.asked("waiting") != 0 {
+				t.Error("the request waiting in the deleted conversation ran")
+			}
+		})
+	}
+}
+
+func mapValues(m map[string]*apiJob) []*apiJob {
+	out := make([]*apiJob, 0, len(m))
+	for _, j := range m {
+		out = append(out, j)
+	}
+	return out
+}

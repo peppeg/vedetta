@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 
 	"vedetta/internal/agent"
 	"vedetta/internal/storage"
@@ -20,7 +23,9 @@ import (
 // notes, and Vedetta's checks as data. No verdict and no score.
 //
 // A research is a conversation of the Library: its id is the session's. A follow-up
-// (follow_up_of) is a new turn of the same conversation, with the same id.
+// (follow_up_of) is a new turn of the same conversation, with the same id. Each
+// request accepted has its own request_id, which never changes: a program finds
+// its request by it, whatever else was asked in the conversation (spec 0.4.4 R06).
 //
 // Within v1 fields are added, never removed or changed in meaning.
 
@@ -36,17 +41,19 @@ var apiLanguages = map[string]bool{"it": true, "en": true, "de": true, "fr": tru
 // apiJob is a research asked through the API, from the queue to its end. What
 // it knows lives in memory: after a restart the saved answer is what is left.
 type apiJob struct {
-	id       string // the session
-	turn     int    // which question of the conversation, from 1
-	question string
-	language string
-	created  time.Time
-	started  time.Time
-	ended    time.Time
-	run      *searchRun
-	stopped  bool                 // stop was asked
-	failure  string               // it could not start
-	unsaved  *storage.TurnMessage // the answer the archive refused (spec 0.4.4 R05)
+	id        string // the session
+	requestID string // this request: new, never changes
+	seq       uint64 // the order of acceptance
+	turn      int    // which question of the conversation, from 1
+	question  string
+	language  string
+	created   time.Time
+	started   time.Time
+	ended     time.Time
+	run       *searchRun
+	stopped   bool                 // stop was asked
+	failure   string               // it could not start
+	unsaved   *storage.TurnMessage // the answer the archive refused (spec 0.4.4 R05)
 }
 
 // apiQueue runs the API's researches one at a time (D2): the model is one, and two
@@ -56,7 +63,8 @@ type apiQueue struct {
 	mu      sync.Mutex
 	waiting []*apiJob
 	active  *apiJob
-	jobs    map[string]*apiJob // the latest job of each session
+	jobs    map[string]*apiJob // by request_id: every request known, until apiJobKeep after its end
+	seq     uint64
 }
 
 type apiError struct {
@@ -84,6 +92,7 @@ type apiStartRequest struct {
 
 type apiStartResponse struct {
 	ID            string `json:"id"`
+	RequestID     string `json:"request_id"`
 	Turn          int    `json:"turn"`
 	Status        string `json:"status"`
 	QueuePosition int    `json:"queue_position,omitempty"`
@@ -164,20 +173,21 @@ func (h *Handlers) APIResearch(w http.ResponseWriter, r *http.Request) {
 		}
 		id = sess.ID
 	}
-	job := &apiJob{id: id, question: req.Question, language: req.Language, created: time.Now(), turn: h.nextTurn(id)}
-	q.jobs[id] = job
+	q.seq++
+	job := &apiJob{id: id, requestID: uuid.NewString(), seq: q.seq, question: req.Question, language: req.Language, created: time.Now(), turn: h.nextTurn(id)}
+	q.jobs[job.requestID] = job
 	q.waiting = append(q.waiting, job)
 	q.mu.Unlock()
 
 	h.apiPump()
 
 	q.mu.Lock()
-	resp := apiStartResponse{ID: job.id, Turn: job.turn, Status: h.jobStatusLocked(job)}
+	resp := apiStartResponse{ID: job.id, RequestID: job.requestID, Turn: job.turn, Status: h.jobStatusLocked(job)}
 	if resp.Status == "queued" {
 		resp.QueuePosition = q.positionLocked(job)
 	}
 	q.mu.Unlock()
-	w.Header().Set("Location", "/api/v1/research/"+job.id)
+	w.Header().Set("Location", "/api/v1/research/"+job.id+"?request_id="+job.requestID)
 	writeAPIJSON(w, http.StatusAccepted, resp)
 }
 
@@ -206,13 +216,59 @@ func (h *Handlers) nextTurn(id string) int {
 // busyLocked: a research of the conversation is waiting or running, from the API
 // or from the page.
 func (h *Handlers) busyLocked(id string) bool {
-	if job := h.api.jobs[id]; job != nil {
-		if st := h.jobStatusLocked(job); st == "queued" || st == "running" {
-			return true
-		}
+	if h.liveJobLocked(id) != nil {
+		return true
 	}
 	run := h.runs.get(id)
 	return run != nil && !run.isFinished()
+}
+
+// liveJobLocked is the request of the API waiting or running in a conversation: at
+// most one, since a conversation asks one question at a time.
+func (h *Handlers) liveJobLocked(sessionID string) *apiJob {
+	for _, job := range h.api.jobs {
+		if job.id == sessionID {
+			if st := h.jobStatusLocked(job); st == "queued" || st == "running" {
+				return job
+			}
+		}
+	}
+	return nil
+}
+
+// latestJobLocked is the last request the API accepted in a conversation.
+func (h *Handlers) latestJobLocked(sessionID string) *apiJob {
+	var latest *apiJob
+	for _, job := range h.api.jobs {
+		if job.id == sessionID && (latest == nil || job.seq > latest.seq) {
+			latest = job
+		}
+	}
+	return latest
+}
+
+// forgetJobs drops what the API keeps of the conversations being deleted (all of
+// them with sessionID ""): the requests waiting leave the queue, and the answers
+// kept in memory go with the rest (spec 0.4.4, A1). Whoever deletes then stops the
+// search that runs.
+func (h *Handlers) forgetJobs(sessionID string) {
+	q := &h.api
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	match := func(j *apiJob) bool { return sessionID == "" || j.id == sessionID }
+	kept := q.waiting[:0]
+	for _, j := range q.waiting {
+		if !match(j) {
+			kept = append(kept, j)
+		}
+	}
+	q.waiting = kept
+	for rid, job := range q.jobs {
+		if match(job) {
+			job.stopped = true
+			delete(q.jobs, rid)
+		}
+	}
 }
 
 // apiPump starts the next research when none of the API's is running.
@@ -239,7 +295,11 @@ func (h *Handlers) apiPump() {
 
 // startJobLocked starts a research of the queue on the registry, as the page does.
 func (h *Handlers) startJobLocked(job *apiJob) bool {
-	job.turn = h.nextTurn(job.id) // the page may have asked in the conversation meanwhile
+	// The turn given at acceptance holds: the page cannot ask in a conversation where
+	// a request of the API waits, and every question leaves its row (spec 0.4.4 R06).
+	if n := h.nextTurn(job.id); n != job.turn {
+		log.Printf("[api] request=%s session=%s: turn %d at acceptance, %d at the start", job.requestID, job.id, job.turn, n)
+	}
 	uiLang := job.language
 	if uiLang == "" {
 		uiLang = "en"
@@ -250,6 +310,7 @@ func (h *Handlers) startJobLocked(job *apiJob) bool {
 		Mode:           "deep",
 		UILanguage:     agent.NormalizeLanguage(uiLang),
 		AnswerLanguage: job.language,
+		RequestID:      job.requestID,
 	}
 	h.cfgMu.RLock()
 	limit := searchTimeLimit(h.cfg)
@@ -303,9 +364,9 @@ func (q *apiQueue) positionLocked(job *apiJob) int {
 // pruneLocked forgets the researches over for more than apiJobKeep: their answer is
 // in the Library.
 func (q *apiQueue) pruneLocked() {
-	for id, job := range q.jobs {
+	for rid, job := range q.jobs {
 		if !job.ended.IsZero() && time.Since(job.ended) > apiJobKeep {
-			delete(q.jobs, id)
+			delete(q.jobs, rid)
 		}
 	}
 }
@@ -356,8 +417,9 @@ func (h *Handlers) APIResearchItem(w http.ResponseWriter, r *http.Request) {
 // apiResearch is what GET gives.
 type apiResearch struct {
 	ID            string       `json:"id"`
-	Turn          int          `json:"turn"`  // the question described, from 1
-	Turns         int          `json:"turns"` // answers saved in the conversation
+	RequestID     string       `json:"request_id"` // the request; "" for the page's questions and older ones
+	Turn          int          `json:"turn"`       // the question described, from 1: a position among the turns saved
+	Turns         int          `json:"turns"`      // turns saved in the conversation
 	Status        string       `json:"status"`
 	Question      string       `json:"question"`
 	Origin        string       `json:"origin"` // api, or page
@@ -371,12 +433,17 @@ type apiResearch struct {
 }
 
 func (h *Handlers) apiGet(w http.ResponseWriter, r *http.Request, id string) {
+	requestID := strings.TrimSpace(r.URL.Query().Get("request_id"))
 	detail, err := h.engine.Storage().GetSession(id)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "storage_error", err.Error())
 		return
 	}
 	if detail == nil {
+		if requestID != "" {
+			writeAPIError(w, http.StatusNotFound, "request_unknown", requestUnknown)
+			return
+		}
 		writeAPIError(w, http.StatusNotFound, "not_found", "no research with this id")
 		return
 	}
@@ -389,17 +456,28 @@ func (h *Handlers) apiGet(w http.ResponseWriter, r *http.Request, id string) {
 		}
 		turn = n
 	}
-	view, ok := h.apiView(detail, turn)
-	if !ok {
-		writeAPIError(w, http.StatusNotFound, "turn_not_found", "this conversation has no such turn")
+	if turn > 0 && requestID != "" {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", "give turn or request_id, not both")
 		return
 	}
-	writeAPIJSON(w, http.StatusOK, view)
+	view, missing := h.apiView(detail, turn, requestID)
+	switch missing {
+	case "request_unknown":
+		writeAPIError(w, http.StatusNotFound, "request_unknown", requestUnknown)
+	case "turn_not_found":
+		writeAPIError(w, http.StatusNotFound, "turn_not_found", "this conversation has no such turn")
+	default:
+		writeAPIJSON(w, http.StatusOK, view)
+	}
 }
 
-// apiView describes a turn of a conversation (0 = the latest): from the job while
-// the API knows it, from the saved answers after.
-func (h *Handlers) apiView(detail *storage.SessionDetail, turn int) (apiResearch, bool) {
+const requestUnknown = "this request is no longer known: Vedetta was restarted, or it ended more than 24 hours ago without a saved answer"
+
+// apiView describes a turn of a conversation (spec 0.4.4 R06): the request
+// request_id, or the turn at position turn, or, with neither, the latest that
+// Vedetta knows. A request is read from memory while the API knows it, from its
+// saved row after. It returns what is missing, if anything.
+func (h *Handlers) apiView(detail *storage.SessionDetail, turn int, requestID string) (apiResearch, string) {
 	saved := detail.Messages
 	origin := "page"
 	if detail.Origin == storage.OriginAPI {
@@ -409,25 +487,57 @@ func (h *Handlers) apiView(detail *storage.SessionDetail, turn int) (apiResearch
 
 	q := &h.api
 	q.mu.Lock()
-	job := q.jobs[detail.ID]
-	var jobStatus string
-	var position int
-	if job != nil {
-		jobStatus = h.jobStatusLocked(job)
-		position = q.positionLocked(job)
+	var snap *jobSnap
+	pick := func(job *apiJob) {
+		if job != nil {
+			s := jobSnap{job: *job, status: h.jobStatusLocked(job), position: q.positionLocked(job)}
+			snap = &s
+		}
 	}
-	var jobCopy apiJob
-	if job != nil {
-		jobCopy = *job
+	latest := h.latestJobLocked(detail.ID)
+	switch {
+	case requestID != "":
+		if job := q.jobs[requestID]; job != nil && job.id == detail.ID {
+			pick(job)
+		}
+	case turn > len(saved):
+		if latest != nil && latest.turn == turn {
+			pick(latest)
+		}
+	case turn == 0:
+		if live := h.liveJobLocked(detail.ID); live != nil {
+			pick(live)
+		} else if latest != nil && latest.turn > len(saved) && !h.pageRunning(detail.ID) {
+			pick(latest) // over, and not in the archive: what memory has
+		}
 	}
 	q.mu.Unlock()
 
+	if snap != nil {
+		return h.viewJob(v, saved, *snap), ""
+	}
+	if requestID != "" {
+		for i, m := range saved {
+			if m.RequestID == requestID {
+				v.Turn = i + 1
+				h.fillSaved(&v, m)
+				return v, ""
+			}
+		}
+		return v, "request_unknown"
+	}
+	// A saved turn the API still knows is read from its request: the times too.
+	savedTurn := func(n int) apiResearch {
+		if s := h.knownJob(detail.ID, saved[n-1].RequestID); s != nil {
+			return h.viewJob(v, saved, *s)
+		}
+		v.Turn = n
+		h.fillSaved(&v, saved[n-1])
+		return v
+	}
 	if turn == 0 {
 		turn = len(saved)
-		if job != nil && jobCopy.turn > turn {
-			turn = jobCopy.turn
-		}
-		if run := h.runs.get(detail.ID); run != nil && !run.isFinished() && turn == len(saved) {
+		if h.pageRunning(detail.ID) {
 			turn = len(saved) + 1 // a search of the page
 		}
 		if turn == 0 {
@@ -438,66 +548,8 @@ func (h *Handlers) apiView(detail *storage.SessionDetail, turn int) (apiResearch
 	if turn == 1 {
 		v.CreatedAt = localTime(detail.CreatedAt)
 	}
-
-	if job != nil && jobCopy.turn == turn {
-		v.Question = jobCopy.question
-		v.CreatedAt = localTime(jobCopy.created)
-		if !jobCopy.started.IsZero() {
-			v.StartedAt = localTime(jobCopy.started)
-		}
-		switch jobStatus {
-		case "queued":
-			v.Status, v.QueuePosition = "queued", position
-			return v, true
-		case "running":
-			v.Status = "running"
-			p, _, _ := jobCopy.run.state()
-			v.Progress = &p
-			return v, true
-		case "stopped":
-			v.Status = "stopped"
-			return v, true
-		case "failed":
-			v.Status = "failed"
-			v.Error = &apiError{Code: "not_started", Message: jobCopy.failure}
-			return v, true
-		}
-		// Over: the answer, if any, is saved.
-		_, failure, _ := jobCopy.run.state()
-		if turn <= len(saved) {
-			h.fillSaved(&v, saved[turn-1])
-			if jobCopy.stopped {
-				v.Status = "stopped"
-			}
-			return v, true
-		}
-		if unsaved := jobUnsaved(&jobCopy); unsaved != nil {
-			// The archive refused the answer: it is given from memory, and said.
-			h.fillSaved(&v, *unsaved)
-			if jobCopy.stopped {
-				v.Status = "stopped"
-			}
-			v.Error = &apiError{Code: "not_saved", Message: "the answer could not be saved in the archive: it is kept in memory for 24 hours, or until Vedetta restarts"}
-			return v, true
-		}
-		if !jobCopy.ended.IsZero() {
-			v.FinishedAt = localTime(jobCopy.ended)
-		}
-		if jobCopy.stopped {
-			v.Status = "stopped"
-			return v, true
-		}
-		v.Status = "failed"
-		if failure == "" {
-			failure = "the research ended without an answer"
-		}
-		v.Error = &apiError{Code: "research_failed", Message: failure}
-		return v, true
-	}
-
 	if turn <= len(saved) {
-		h.fillSaved(&v, saved[turn-1])
-		return v, true
+		return savedTurn(turn), ""
 	}
 	if turn == len(saved)+1 {
 		if run := h.runs.get(detail.ID); run != nil && !run.isFinished() {
@@ -505,23 +557,115 @@ func (h *Handlers) apiView(detail *storage.SessionDetail, turn int) (apiResearch
 			v.Question = run.query
 			p, _, _ := run.state()
 			v.Progress = &p
-			return v, true
+			return v, ""
 		}
-		// Asked, never answered, and nobody is working on it: Vedetta was restarted,
-		// or the page's search failed.
+		// Asked, never answered, and nobody is working on it: Vedetta was restarted.
 		v.Status = "interrupted"
 		if turn == 1 {
 			v.Question = detail.Title
 		}
-		return v, true
+		return v, ""
 	}
-	return v, false
+	return v, "turn_not_found"
+}
+
+// jobSnap is a request as it was under the lock.
+type jobSnap struct {
+	job      apiJob
+	status   string
+	position int
+}
+
+// knownJob is the request requestID of a conversation, if the API still knows it.
+func (h *Handlers) knownJob(sessionID, requestID string) *jobSnap {
+	if requestID == "" {
+		return nil
+	}
+	q := &h.api
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	job := q.jobs[requestID]
+	if job == nil || job.id != sessionID {
+		return nil
+	}
+	return &jobSnap{job: *job, status: h.jobStatusLocked(job), position: q.positionLocked(job)}
+}
+
+func (h *Handlers) pageRunning(sessionID string) bool {
+	run := h.runs.get(sessionID)
+	return run != nil && !run.isFinished()
+}
+
+// viewJob describes a request the API knows: waiting, running, or over, from its
+// saved row if it has one, from memory if not.
+func (h *Handlers) viewJob(v apiResearch, saved []storage.TurnMessage, s jobSnap) apiResearch {
+	job := s.job
+	v.Turn, v.RequestID, v.Question = job.turn, job.requestID, job.question
+	v.CreatedAt = localTime(job.created)
+	if !job.started.IsZero() {
+		v.StartedAt = localTime(job.started)
+	}
+	switch s.status {
+	case "queued":
+		v.Status, v.QueuePosition = "queued", s.position
+		return v
+	case "running":
+		v.Status = "running"
+		p, _, _ := job.run.state()
+		v.Progress = &p
+		return v
+	}
+	for i, m := range saved {
+		if m.RequestID == job.requestID {
+			created, started := v.CreatedAt, v.StartedAt
+			v.Turn = i + 1
+			h.fillSaved(&v, m)
+			v.CreatedAt, v.StartedAt = created, started
+			if job.stopped {
+				v.Status = "stopped"
+			}
+			return v
+		}
+	}
+	if !job.ended.IsZero() {
+		v.FinishedAt = localTime(job.ended)
+	}
+	switch {
+	case s.status == "failed":
+		v.Status = "failed"
+		v.Error = &apiError{Code: "not_started", Message: job.failure}
+		return v
+	case job.run == nil: // stopped in the queue, and its row could not be saved
+		v.Status = "stopped"
+		return v
+	}
+	if unsaved := jobUnsaved(&job); unsaved != nil {
+		// The archive refused the answer: it is given from memory, and said.
+		h.fillSaved(&v, *unsaved)
+		v.CreatedAt = localTime(job.created)
+		if job.stopped {
+			v.Status = "stopped"
+		}
+		v.Error = &apiError{Code: "not_saved", Message: "the answer could not be saved in the archive: it is kept in memory for 24 hours, or until Vedetta restarts"}
+		return v
+	}
+	if job.stopped {
+		v.Status = "stopped"
+		return v
+	}
+	_, failure, _ := job.run.state()
+	v.Status = "failed"
+	if failure == "" {
+		failure = "the research ended without an answer"
+	}
+	v.Error = &apiError{Code: "research_failed", Message: failure}
+	return v
 }
 
 // fillSaved describes a saved turn, by its outcome (spec 0.4.4 R05): the rows
 // saved before 0.4.4 have none, and are answers.
 func (h *Handlers) fillSaved(v *apiResearch, msg storage.TurnMessage) {
-	v.Question = msg.Query
+	v.Question, v.RequestID = msg.Query, msg.RequestID
 	v.FinishedAt = localTime(msg.CreatedAt)
 	switch msg.Outcome {
 	case storage.OutcomeFailed:
@@ -682,12 +826,12 @@ func apiResultOf(msg storage.TurnMessage) *apiResult {
 	return res
 }
 
-// apiStop stops a research: one waiting leaves the queue, one running saves what
-// it has.
+// apiStop stops a research: one waiting leaves the queue, and its row says it was
+// stopped; one running saves what it has.
 func (h *Handlers) apiStop(w http.ResponseWriter, id string) {
 	q := &h.api
 	q.mu.Lock()
-	if job := q.jobs[id]; job != nil {
+	if job := h.liveJobLocked(id); job != nil {
 		switch h.jobStatusLocked(job) {
 		case "queued":
 			for i, j := range q.waiting {
@@ -697,8 +841,16 @@ func (h *Handlers) apiStop(w http.ResponseWriter, id string) {
 				}
 			}
 			job.stopped, job.ended = true, time.Now()
+			// The request was accepted: its row says how it ended (spec 0.4.4 R06),
+			// written under the lock so no other question takes its turn. If the
+			// archive refuses it, the outcome stays in memory.
+			if err := h.engine.Storage().AddMessage(storage.TurnMessage{SessionID: id, Role: "assistant", Query: job.question,
+				Mode: "deep", Outcome: storage.OutcomeStopped, RequestID: job.requestID}); err != nil {
+				log.Printf("[api] request=%s session=%s stopped in the queue, the row was not saved: %v", job.requestID, id, err)
+			}
+			rid := job.requestID
 			q.mu.Unlock()
-			writeAPIJSON(w, http.StatusOK, map[string]string{"id": id, "status": "stopped"})
+			writeAPIJSON(w, http.StatusOK, map[string]string{"id": id, "request_id": rid, "status": "stopped"})
 			return
 		case "running":
 			job.stopped = true
@@ -730,19 +882,7 @@ func (h *Handlers) apiDelete(w http.ResponseWriter, id string) {
 		writeAPIError(w, http.StatusNotFound, "not_found", "no research with this id")
 		return
 	}
-	q := &h.api
-	q.mu.Lock()
-	if job := q.jobs[id]; job != nil {
-		for i, j := range q.waiting {
-			if j == job {
-				q.waiting = append(q.waiting[:i], q.waiting[i+1:]...)
-				break
-			}
-		}
-		job.stopped = true
-		delete(q.jobs, id)
-	}
-	q.mu.Unlock()
+	h.forgetJobs(id)
 	h.runs.cancelSession(id, 10*time.Second)
 	if err := store.DeleteSession(id); err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "storage_error", err.Error())
@@ -756,7 +896,7 @@ func (h *Handlers) apiDelete(w http.ResponseWriter, id string) {
 func (h *Handlers) apiEvents(w http.ResponseWriter, r *http.Request, id string) {
 	h.api.mu.Lock()
 	queued := false
-	if job := h.api.jobs[id]; job != nil {
+	if job := h.liveJobLocked(id); job != nil {
 		queued = h.jobStatusLocked(job) == "queued"
 	}
 	h.api.mu.Unlock()

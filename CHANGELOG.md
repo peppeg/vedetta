@@ -8,7 +8,9 @@
   link, the numbers and names not found. The API's researches run one at a time (up to 10
   wait), while those of the page never wait. If the model does not answer, the program knows at
   once. On the page they have their own list, "API searches", under the Library, and they stay
-  out of Recent and of the Library.
+  out of Recent and of the Library. Each request has its own `request_id`, which finds it again
+  whatever else was asked in the conversation; the page and the API do not ask in the same
+  conversation at once, and deleting a conversation forgets its requests too.
 - **A research that ends without an answer stays in the conversation**, with its question and
   how it ended (failed, with why, or stopped), on the page and in the API, and the next question
   keeps its own number. The model does not get it: it takes none of the earlier turns it sees.
