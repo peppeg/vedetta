@@ -1,5 +1,14 @@
 # Changelog
 
+## Not released yet
+
+- **The passage of each sentence, with slow models too:** the sentences are asked in groups,
+  sized on the speed of the model, and each group is kept as it arrives. Before, a model that
+  needed more than 4 minutes lost them all; now the limit is 8, and what was checked stays, also
+  after a Stop. The notes say how many sentences were not checked and why, also when there was
+  no more room in the conversation or the answer has more than 100. In the API `checks.quotes`
+  can be `partial`, and `checks.sentences_unchecked` counts them.
+
 ## 0.4.4 (13 December 2026)
 
 - **API for other programs** (`/api/v1/research`, [guide](guide/api.md)): a program starts a

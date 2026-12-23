@@ -784,13 +784,15 @@ type apiResult struct {
 }
 
 type apiChecks struct {
-	Quotes          string           `json:"quotes"`    // done, or why there are no quotes
-	Sentences       int              `json:"sentences"` // sentences asked for a quote
-	SentencesQuoted int              `json:"sentences_quoted"`
-	NumbersChecked  int              `json:"numbers_checked"`
-	NumbersMissing  []apiNumbersMiss `json:"numbers_missing"`
-	NamesMissing    []apiNamesMiss   `json:"names_missing"`
-	SentBack        int              `json:"sent_back"` // sentences the review sent back to the model
+	Quotes          string `json:"quotes"`    // done, partial, or why there are no quotes
+	Sentences       int    `json:"sentences"` // sentences asked for a quote
+	SentencesQuoted int    `json:"sentences_quoted"`
+	// Sentences not asked, or whose request did not finish: nothing is known of them.
+	SentencesUnchecked int              `json:"sentences_unchecked"`
+	NumbersChecked     int              `json:"numbers_checked"`
+	NumbersMissing     []apiNumbersMiss `json:"numbers_missing"`
+	NamesMissing       []apiNamesMiss   `json:"names_missing"`
+	SentBack           int              `json:"sent_back"` // sentences the review sent back to the model
 }
 
 type apiNumbersMiss struct {
@@ -857,11 +859,14 @@ func apiResultOf(msg storage.TurnMessage) *apiResult {
 	}
 	c := &res.Checks
 	c.Quotes = loop.Quotes
-	if loop.Quotes == "done" {
+	if loop.Quotes == "done" || loop.Quotes == "partial" {
 		c.Sentences = len(loop.QuoteItems)
 		for _, it := range loop.QuoteItems {
-			if it.State == "found" {
+			switch it.State {
+			case "found":
 				c.SentencesQuoted++
+			case "unasked":
+				c.SentencesUnchecked++
 			}
 		}
 	}

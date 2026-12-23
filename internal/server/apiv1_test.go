@@ -357,6 +357,21 @@ func TestAPIv1_OldAnswer(t *testing.T) {
 	}
 }
 
+// A quote turn that did not finish: its sentences are given, and how many were not checked.
+func TestAPIv1_QuotesPartial(t *testing.T) {
+	h, store := newAPIHandlers(t, "http://127.0.0.1:9")
+	sess, _ := store.CreateSession("slow", "deep")
+	meta := `{"v":7,"provenance":"researched","loop":{"pages_read":1,"quotes":"partial","quote_stopped":"time",` +
+		`"quote_items":[{"sentence":"a","state":"found"},{"sentence":"b","state":"none"},{"sentence":"c","state":"unasked"},{"sentence":"d","state":"unasked"}]}}`
+	if err := store.AddMessage(storage.TurnMessage{SessionID: sess.ID, Role: "assistant", Query: "q", Content: "Answer.", Meta: json.RawMessage(meta)}); err != nil {
+		t.Fatal(err)
+	}
+	c := apiRead(t, h, "/api/v1/research/"+sess.ID).Result.Checks
+	if c.Quotes != "partial" || c.Sentences != 4 || c.SentencesQuoted != 1 || c.SentencesUnchecked != 2 {
+		t.Errorf("checks = %+v", c)
+	}
+}
+
 func TestAPIv1_FollowUpAndDelete(t *testing.T) {
 	m := newFakeModel(t, true)
 	h, store := newAPIHandlers(t, m.srv.URL)

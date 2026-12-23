@@ -48,7 +48,7 @@ type loopBasis struct {
 
 func (s LoopStats) basis() loopBasis {
 	b := loopBasis{cited: s.PagesCited + s.PagesCitedBefore}
-	if s.Quotes == "done" {
+	if s.quotesUsable() {
 		for _, it := range s.QuoteItems {
 			if it.State == quoteFound {
 				b.quotes++

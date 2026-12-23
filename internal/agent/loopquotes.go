@@ -18,17 +18,47 @@ import (
 )
 
 const (
-	// loopQuotesMaxUnits is the most sentences asked in one request; the others are "unasked".
+	// loopQuotesMaxUnits is the most sentences asked for one answer; the others are "unasked".
 	loopQuotesMaxUnits = 100
 	// loopQuoteMinWords: two words are found everywhere and prove nothing.
 	loopQuoteMinWords = 5
 	// loopQuoteMaxWords: a longer passage is checked on its first words.
 	loopQuoteMaxWords = 80
-	// loopQuotesDeadline is the most the request may take.
-	loopQuotesDeadline = 4 * time.Minute
+	// The sentences go in groups, and each group is kept as it arrives
+	// (docs/SPEC_CITAZIONI_A_GRUPPI.md). Up to loopQuoteSingle sentences go in one request. Over
+	// it the first group has loopQuoteFirst, and its time says how many fit in the next
+	// ones: each group sends the whole conversation again, so a fast model gets two.
+	loopQuoteSingle    = 10
+	loopQuoteFirst     = 8
+	loopQuoteLeast     = 4
+	loopQuoteGroupTime = time.Minute
+	// loopQuoteMaxBad: after this many replies in a row out of format, no more is asked.
+	loopQuoteMaxBad = 2
 	// loopQuotesLogChars is how much of a reply out of format goes in the log.
 	loopQuotesLogChars = 300
 )
+
+// loopQuotesDeadline is the most all the groups together may take; tests shorten it.
+var loopQuotesDeadline = 8 * time.Minute
+
+// Why some sentences were not checked (LoopStats.QuoteStopped).
+const (
+	quoteStopTime   = "time"   // loopQuotesDeadline, or the limit of the whole research
+	quoteStopUser   = "stop"   // the Stop
+	quoteStopError  = "error"  // the model's server
+	quoteStopFormat = "format" // replies out of format
+	quoteStopRoom   = "room"   // the request did not fit in the conversation
+)
+
+// QuoteGroup is one request of the quote turn.
+type QuoteGroup struct {
+	Asked   int `json:"asked"`
+	Lines   int `json:"lines"` // sentences with a readable line, "none" included
+	Seconds int `json:"seconds"`
+}
+
+// quotesUsable: at least a part of the sentences was checked, and can be shown.
+func (s LoopStats) quotesUsable() bool { return s.Quotes == "done" || s.Quotes == "partial" }
 
 // The states of a sentence.
 const (
@@ -36,7 +66,7 @@ const (
 	quoteNotFound = "not_found" // the model gave a passage and Go finds it on no page
 	quoteShort    = "short"     // the model gave only passages under loopQuoteMinWords, which Go does not look for
 	quoteNone     = "none"      // the model says no page says it, or gave no readable line
-	quoteUnasked  = "unasked"   // over the cap
+	quoteUnasked  = "unasked"   // not checked: over the cap, or the turn ended before
 )
 
 // quotePage is a page the model may quote: its label in the request, and its words, prepared once.
@@ -365,10 +395,72 @@ func numbersOutOf(sentence, passage string) []string {
 	return out
 }
 
+// nextQuoteGroup is how many of the left sentences go in the next request: as many as fit in
+// loopQuoteGroupTime at per, the time one took in the group before (0: no group yet), and in
+// what remains of the time. 0 means there is no time for a useful group.
+func nextQuoteGroup(left int, per, remaining time.Duration) int {
+	if per <= 0 {
+		if left <= loopQuoteSingle {
+			return left
+		}
+		return loopQuoteFirst
+	}
+	fit := int(min(remaining/per, loopQuotesMaxUnits))
+	if fit < min(loopQuoteLeast, left) {
+		return 0
+	}
+	n := min(max(int(min(loopQuoteGroupTime/per, loopQuotesMaxUnits)), loopQuoteLeast), fit)
+	if left-n <= 2 { // not a request more for one or two sentences
+		n = left
+	}
+	return n
+}
+
+// quoteReply is what came of one request.
+type quoteReply struct {
+	text    string
+	err     error
+	stopped string // why it did not finish, "" when it did
+	took    time.Duration
+}
+
+// askQuoteGroup sends one request: a call of its own, without tools, on a copy of the conversation.
+func (l *deepLoop) askQuoteGroup(ctx, qctx context.Context, messages []llm.Message, body, request string) quoteReply {
+	asking := append(append([]llm.Message{}, messages...),
+		llm.Message{Role: "assistant", Content: body}, llm.Message{Role: "user", Content: request})
+	var reply strings.Builder
+	start := time.Now()
+	err := l.client.StreamChatWithOptions(qctx, oneUserAtATime(asking), llm.ChatOptions{Temperature: llm.Float64Ptr(0), Effort: llm.EffortOff},
+		func(tok llm.StreamToken) error {
+			switch tok.Type {
+			case llm.TokenContent:
+				reply.WriteString(tok.Text)
+			case llm.TokenReasoning:
+				return l.emit(Event{Type: EventReasoning, Data: tok.Text})
+			}
+			return nil
+		})
+	r := quoteReply{text: reply.String(), err: err, took: max(time.Since(start), time.Millisecond)}
+	switch {
+	case err == nil: // the client says when a reply was cut
+	case stoppedBy(ctx):
+		r.stopped = quoteStopUser
+	case qctx.Err() != nil:
+		r.stopped = quoteStopTime
+	default:
+		r.stopped = quoteStopError
+	}
+	if r.stopped != "" { // the last line may be half a line: only the closed ones count
+		r.text = r.text[:strings.LastIndex(r.text, "\n")+1]
+	}
+	return r
+}
+
 // askQuotes asks the model, after the answer is out, for the passage of a page it read
-// that says each sentence, and settles them on the pages. It never changes the answer: on
-// any trouble it only records why (LoopStats.Quotes). It is a call of its own, with the
-// conversation but without tools, and a copy of it: messages does not change.
+// that says each sentence, and settles them on the pages. The sentences go in groups, one
+// after the other, each from the same conversation: what is checked stays when a later group
+// does not finish. It never changes the answer: on any trouble it only records why
+// (LoopStats.Quotes and QuoteStopped). messages does not change.
 func (l *deepLoop) askQuotes(ctx context.Context, messages []llm.Message, answer, deduction string, partial bool) {
 	body := withoutNotes(answer)
 	if l.stats.Calls == 0 || strings.TrimSpace(body) == "" {
@@ -393,73 +485,127 @@ func (l *deepLoop) askQuotes(ctx context.Context, messages []llm.Message, answer
 		l.stats.Quotes = "no_sentences"
 		return
 	}
-	asked := units
-	if len(asked) > loopQuotesMaxUnits {
-		asked = units[:loopQuotesMaxUnits]
+	toAsk := units[:min(len(units), loopQuotesMaxUnits)]
+
+	items := make([]QuoteItem, len(units))
+	for i, u := range units {
+		items[i] = QuoteItem{Sentence: u, State: quoteUnasked}
 	}
-	request := quotesRequest(pages, asked)
-	if conversationChars(messages)+2*len(body)+len(request) > l.limit {
-		l.stats.Quotes = "no_room"
-		return
-	}
-	asking := append(append([]llm.Message{}, messages...),
-		llm.Message{Role: "assistant", Content: body}, llm.Message{Role: "user", Content: request})
-	l.stats.QuotePages = len(pages)
-	l.step("deep_critic", StepMessage(l.params.UILanguage, "loop_quotes"))
+	var (
+		per          time.Duration
+		asked, lines int
+		usable       int    // sentences checked
+		unread       int    // sentences of the replies out of format
+		badInARow    int    // replies out of format, one after the other
+		replyChars   int    // of all the replies
+		stopped      string // why the turn ended before the last sentence
+		took         time.Duration
+		outOfFormat  = map[int]QuoteItem{} // what a reply out of format gave, for the measures
+	)
+	room := l.limit - conversationChars(messages) - 2*len(body)
 	qctx, cancel := context.WithTimeout(ctx, loopQuotesDeadline)
 	defer cancel()
-	var reply strings.Builder
-	start := time.Now()
-	err := l.client.StreamChatWithOptions(qctx, oneUserAtATime(asking), llm.ChatOptions{Temperature: llm.Float64Ptr(0), Effort: llm.EffortOff},
-		func(tok llm.StreamToken) error {
-			switch tok.Type {
-			case llm.TokenContent:
-				reply.WriteString(tok.Text)
-			case llm.TokenReasoning:
-				return l.emit(Event{Type: EventReasoning, Data: tok.Text})
+	deadline, _ := qctx.Deadline()
+	for asked < len(toAsk) && stopped == "" {
+		n := nextQuoteGroup(len(toAsk)-asked, per, time.Until(deadline))
+		if n == 0 {
+			stopped = quoteStopTime
+			break
+		}
+		group := toAsk[asked : asked+n]
+		request := quotesRequest(pages, group)
+		if len(request) > room {
+			stopped = quoteStopRoom
+			break
+		}
+		l.stats.QuotePages = len(pages)
+		if n == len(toAsk) {
+			l.step("deep_critic", StepMessage(l.params.UILanguage, "loop_quotes"))
+		} else {
+			l.step("deep_critic", StepMessage(l.params.UILanguage, "loop_quotes_part", asked+1, asked+n, len(toAsk)))
+		}
+		r := l.askQuoteGroup(ctx, qctx, messages, body, request)
+		took += r.took
+		per = r.took / time.Duration(n)
+		replyChars += len(r.text)
+		stopped = r.stopped
+		parsed := parseQuotes(r.text, n)
+		settled, read := settleQuotes(group, parsed, pages)
+		lines += read
+		l.stats.QuoteGroups = append(l.stats.QuoteGroups, QuoteGroup{Asked: n, Lines: read, Seconds: int(r.took.Seconds())})
+		switch {
+		case r.stopped != "":
+			log.Printf("[deeploop] session=%s quotes: a request did not finish (%s, %v): %d of its %d sentences kept", l.params.SessionID, r.stopped, r.err, read, n)
+			for i := range settled {
+				if _, ok := parsed[i+1]; ok {
+					items[asked+i] = settled[i]
+					usable++
+				}
 			}
-			return nil
-		})
-	l.stats.QuoteSeconds = int(time.Since(start).Seconds())
-	if err != nil || ctx.Err() != nil || strings.TrimSpace(reply.String()) == "" {
-		log.Printf("[deeploop] session=%s quotes: no reply (%v), answer kept as it was", l.params.SessionID, err)
+		case read*2 < n:
+			unread += n
+			for i := range settled {
+				outOfFormat[asked+i] = settled[i]
+			}
+			// the only trace of a reply out of format: its beginning, on one line
+			begins := []rune(strings.Join(strings.Fields(r.text), " "))
+			if len(begins) > loopQuotesLogChars {
+				begins = begins[:loopQuotesLogChars]
+			}
+			log.Printf("[deeploop] session=%s quotes: format, the reply begins: %q", l.params.SessionID, string(begins))
+			if badInARow++; badInARow == loopQuoteMaxBad && asked+n < len(toAsk) {
+				stopped = quoteStopFormat
+			}
+		default:
+			badInARow = 0
+			copy(items[asked:], settled)
+			usable += n
+		}
+		asked += n
+	}
+	if stopped == "" && unread > 0 {
+		stopped = quoteStopFormat
+	}
+	l.stats.QuoteSeconds = int(took.Seconds())
+	l.stats.QuoteLines = lines
+	l.stats.QuoteStopped = stopped
+	switch {
+	case asked == 0: // not even the first request fits
+		l.stats.Quotes = "no_room"
+		return
+	case usable == len(toAsk):
+		l.stats.Quotes, l.stats.QuoteStopped = "done", ""
+	case usable > 0:
+		l.stats.Quotes = "partial"
+	case replyChars > 0 && unread > 0:
+		l.stats.Quotes = "format"
+		for i, it := range outOfFormat {
+			items[i] = it
+		}
+	default:
 		l.stats.Quotes = "error"
+		log.Printf("[deeploop] session=%s quotes: no reply (%s), answer kept as it was", l.params.SessionID, stopped)
 		return
 	}
-	items, lines := settleQuotes(asked, parseQuotes(reply.String(), len(asked)), pages)
-	for _, u := range units[len(asked):] {
-		items = append(items, QuoteItem{Sentence: u, State: quoteUnasked})
-	}
 	l.stats.QuoteItems = items
-	l.stats.QuoteLines = lines
-	l.stats.Quotes = "done"
-	if lines*2 < len(asked) {
-		l.stats.Quotes = "format"
-	}
 	count := map[string]int{}
 	for _, it := range items {
 		count[it.State]++
 	}
-	log.Printf("[deeploop] session=%s quotes: %s found=%d not_found=%d short=%d none=%d unasked=%d lines=%d asked=%d reply_chars=%d seconds=%d",
+	log.Printf("[deeploop] session=%s quotes: %s found=%d not_found=%d short=%d none=%d unasked=%d lines=%d asked=%d reply_chars=%d seconds=%d groups=%d stopped=%q",
 		l.params.SessionID, l.stats.Quotes, count[quoteFound], count[quoteNotFound], count[quoteShort], count[quoteNone], count[quoteUnasked],
-		lines, len(asked), reply.Len(), l.stats.QuoteSeconds)
-	if l.stats.Quotes == "format" {
-		// the only trace of a reply out of format: its beginning, on one line
-		begins := []rune(strings.Join(strings.Fields(reply.String()), " "))
-		if len(begins) > loopQuotesLogChars {
-			begins = begins[:loopQuotesLogChars]
-		}
-		log.Printf("[deeploop] session=%s quotes: format, the reply begins: %q", l.params.SessionID, string(begins))
-	}
+		lines, asked, replyChars, l.stats.QuoteSeconds, len(l.stats.QuoteGroups), l.stats.QuoteStopped)
 }
 
-// quotesNote is the line of the notes about the quotes: the counts, or that they did not arrive.
+// quotesNote is the line of the notes about the quotes: the counts, how many
+// sentences were not checked and why, or that the quotes did not arrive.
 func quotesNote(lang string, s LoopStats) string {
 	switch s.Quotes {
-	case "done":
-		found, notFound, short, asked := 0, 0, 0, 0
+	case "done", "partial":
+		found, notFound, short, asked, left := 0, 0, 0, 0, 0
 		for _, it := range s.QuoteItems {
 			if it.State == quoteUnasked {
+				left++
 				continue
 			}
 			asked++
@@ -479,9 +625,18 @@ func quotesNote(lang string, s LoopStats) string {
 		if short > 0 {
 			out += "\n*" + StepMessage(lang, "loop_quotes_short", loopQuoteMinWords, short) + "*"
 		}
+		over := min(max(len(s.QuoteItems)-loopQuotesMaxUnits, 0), left) // never asked, whatever else happened
+		if n := left - over; n > 0 && s.QuoteStopped != "" {
+			out += "\n*" + StepMessage(lang, "loop_quotes_left_"+s.QuoteStopped, n) + "*"
+		}
+		if over > 0 {
+			out += "\n*" + StepMessage(lang, "loop_quotes_left_cap", loopQuotesMaxUnits, over) + "*"
+		}
 		return out
 	case "format", "error":
 		return "\n\n*" + StepMessage(lang, "loop_quotes_unusable") + "*"
+	case "no_room":
+		return "\n\n*" + StepMessage(lang, "loop_quotes_no_room") + "*"
 	}
 	return ""
 }
@@ -490,10 +645,10 @@ func quotesNote(lang string, s LoopStats) string {
 // for each sentence with a quote found, in the answer's order, the start of the sentence (E3), the
 // words found on the page (E4) and the page's number in «Pagine lette»; the numbers of the sentence
 // the quote lacks (E2); a line counts the sentences the model gave no quote for. Only when the quote
-// turn is done and found something: otherwise the line of quotesNote is all. pageNo maps a page
+// turn is usable and found something: otherwise the line of quotesNote is all. pageNo maps a page
 // read (normalizeLinkURL) to its number.
 func quotesList(lang string, s LoopStats, pageNo map[string]int) string {
-	if s.Quotes != "done" {
+	if !s.quotesUsable() {
 		return ""
 	}
 	var lines []string

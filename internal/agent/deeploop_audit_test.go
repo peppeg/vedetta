@@ -1415,8 +1415,8 @@ func TestDeepLoop_QuotesNoRoom(t *testing.T) {
 	if stats.Quotes != "no_room" || askedQuotes(s) != 0 {
 		t.Errorf("quotes %q (limit %d, peak %d), asked %d", stats.Quotes, stats.ContextLimitChars, stats.ContextPeakChars, askedQuotes(s))
 	}
-	if strings.Contains(run.answer, "citazione") {
-		t.Errorf("a note about quotes when there was no room: %q", run.answer)
+	if strings.Count(run.answer, "Vedetta non ha potuto controllare da dove viene ogni frase: non c'era più posto nella conversazione.") != 1 {
+		t.Errorf("the note does not say the quotes were not checked: %q", run.answer)
 	}
 }
 

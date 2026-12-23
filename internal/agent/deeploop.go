@@ -193,11 +193,14 @@ type LoopStats struct {
 	// Where each sentence comes from (loopquotes.go, VEDETTA_DEEP_LOOP_QUOTES): after the
 	// answer, the model is asked for the passage of a page it read that says each
 	// sentence, and Go looks for it on the page. Nothing is rewritten.
-	Quotes       string      `json:"quotes,omitempty"` // done, format, error, skipped, no_pages, no_sentences, no_room
+	Quotes       string      `json:"quotes,omitempty"` // done, partial, format, error, skipped, no_pages, no_sentences, no_room
 	QuoteItems   []QuoteItem `json:"quote_items,omitempty"`
 	QuotePages   int         `json:"quote_pages,omitempty"`   // pages offered
-	QuoteSeconds int         `json:"quote_seconds,omitempty"` // the cost of the request
-	QuoteLines   int         `json:"quote_lines,omitempty"`   // sentences with a readable line in the reply, "none" included
+	QuoteSeconds int         `json:"quote_seconds,omitempty"` // the cost of the requests
+	QuoteLines   int         `json:"quote_lines,omitempty"`   // sentences with a readable line in the replies, "none" included
+	// Why sentences were left unchecked (time, stop, error, format, room), and each request.
+	QuoteStopped string       `json:"quote_stopped,omitempty"`
+	QuoteGroups  []QuoteGroup `json:"quote_groups,omitempty"`
 	// Some searches went to the backup search service (Piano dopo audit 1.9 / R1),
 	// and why: "failed" (a service did not answer), "empty" (it found nothing), "both".
 	SearchFallback    bool   `json:"search_fallback,omitempty"`
@@ -935,7 +938,7 @@ func (e *Engine) executeDeepLoop(ctx context.Context, params SearchParams, emit 
 		pagesRead[i] = l.pages[k].URL
 	}
 	var quotes []QuoteItem // the interface marks them only from a usable reply; LoopStats keeps them all
-	if l.stats.Quotes == "done" {
+	if l.stats.quotesUsable() {
 		quotes = l.stats.QuoteItems
 	}
 	sourcesJSON, _ := json.Marshal(l.sources)
